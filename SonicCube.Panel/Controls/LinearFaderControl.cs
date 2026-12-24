@@ -44,7 +44,6 @@ public sealed class LinearFaderControl : FrameworkElement
 
     private bool _dragging;
     private double _synchronizedValue;
-    private DateTime _suppressEchoUntil;
 
     private static void OnValueChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
@@ -64,17 +63,22 @@ public sealed class LinearFaderControl : FrameworkElement
     public void SetValueSilently(double v)
     {
         _synchronizedValue = Math.Clamp(v, Minimum, Maximum);
-        if (_dragging || (!StateSynchronization.IsLocal(this) && DateTime.UtcNow < _suppressEchoUntil)) return;
+        if (_dragging || _awaitingAnswer) return;
         SetCurrentValue(ValueProperty, Math.Clamp(v, Minimum, Maximum));
     }
 
     private void SetValueInternal(double v) => SetCurrentValue(ValueProperty, Math.Clamp(v, Minimum, Maximum));
-    private void SuppressEchoBriefly() => _suppressEchoUntil = DateTime.UtcNow.AddMilliseconds(600);
 
-    public void FailPendingWrite(double expected)
+    // True from sending a value until the write is answered. Snapshots taken in between can still carry
+    // the old value, however long the device needs. The local preview applies writes immediately.
+    private bool _awaitingAnswer;
+    private void HoldUntilAnswered() => _awaitingAnswer = !StateSynchronization.IsLocal(this);
+
+    /// <summary>The latest write was answered, so show the device's value whether it succeeded or not.</summary>
+    public void CompletePendingWrite()
     {
-        if (_dragging || (float)Value != (float)expected) return;
-        _suppressEchoUntil = DateTime.MinValue;
+        _awaitingAnswer = false;
+        if (_dragging) return;
         SetValueInternal(_synchronizedValue);
         ValueChanging?.Invoke(Value);
     }
@@ -82,7 +86,7 @@ public sealed class LinearFaderControl : FrameworkElement
     private void CancelDrag()
     {
         _dragging = false;
-        _suppressEchoUntil = DateTime.MinValue;
+        _awaitingAnswer = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
         SetValueInternal(_synchronizedValue);
         ValueChanging?.Invoke(Value);
@@ -160,7 +164,7 @@ public sealed class LinearFaderControl : FrameworkElement
         if (e.ClickCount == 2)
         {
             SetValueInternal(DefaultValue);
-            SuppressEchoBriefly();
+            HoldUntilAnswered();
             ValueChanging?.Invoke(DefaultValue);
             ValueCommitted?.Invoke(DefaultValue);
             e.Handled = true;
@@ -193,7 +197,7 @@ public sealed class LinearFaderControl : FrameworkElement
         if (!_dragging) return;
         _dragging = false;
         ReleaseMouseCapture();
-        SuppressEchoBriefly();
+        HoldUntilAnswered();
         InvalidateVisual();
         ValueCommitted?.Invoke(Value);
         e.Handled = true;
@@ -205,7 +209,7 @@ public sealed class LinearFaderControl : FrameworkElement
         double nv = Math.Clamp(Value + (e.Delta > 0 ? 1 : -1), Minimum, Maximum);
         if (Math.Abs(nv - Value) < 0.5) return;
         SetValueInternal(nv);
-        SuppressEchoBriefly();
+        HoldUntilAnswered();
         ValueChanging?.Invoke(nv);
         ValueCommitted?.Invoke(nv);
         e.Handled = true;
@@ -226,7 +230,7 @@ public sealed class LinearFaderControl : FrameworkElement
         {
             nv = Math.Clamp(nv, Minimum, Maximum);
             SetValueInternal(nv);
-            SuppressEchoBriefly();
+            HoldUntilAnswered();
             ValueChanging?.Invoke(nv);
             ValueCommitted?.Invoke(nv);
             e.Handled = true;

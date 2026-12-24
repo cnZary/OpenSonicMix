@@ -71,6 +71,7 @@ public sealed class KnobControl : FrameworkElement
     public event Action<double>? ValueChanging;
 
     private readonly TextBox _editor = new();
+    private string? _editorInitialText;
     private bool _dragging;
     private double _dragStartY;
     private double _dragStartValue;
@@ -94,30 +95,31 @@ public sealed class KnobControl : FrameworkElement
     public void SetValueSilently(double v)
     {
         _synchronizedValue = Math.Clamp(v, Minimum, Maximum);
-        // 拖动中或刚提交后短暂窗口内不回显,避免快照覆盖用户输入/造成回跳
-        if (_dragging || (!StateSynchronization.IsLocal(this) && DateTime.UtcNow < _suppressEchoUntil)) return;
+        // 拖动中或写入未应答时不回显,避免快照覆盖用户输入/造成回跳
+        if (_dragging || _awaitingAnswer) return;
         SetCurrentValue(ValueProperty, Math.Clamp(v, Minimum, Maximum));
     }
 
     /// <summary>内部直接设置(拖动/提交路径用,不受回显抑制影响)。</summary>
     private void SetValueInternal(double v) => SetCurrentValue(ValueProperty, Math.Clamp(v, Minimum, Maximum));
 
-    private DateTime _suppressEchoUntil = DateTime.MinValue;
-    private void SuppressEchoBriefly() => _suppressEchoUntil = DateTime.UtcNow.AddMilliseconds(600);
+    // True from sending a value until the write is answered. Snapshots taken in between can still carry
+    // the old value, however long the device needs. The local preview applies writes immediately.
+    private bool _awaitingAnswer;
+    private void HoldUntilAnswered() => _awaitingAnswer = !StateSynchronization.IsLocal(this);
 
-    /// <summary>Restore the latest snapshot after this value failed, without replacing a newer edit.</summary>
-    public void FailPendingWrite(double expected)
+    /// <summary>The latest write was answered, so show the device's value whether it succeeded or not.</summary>
+    public void CompletePendingWrite()
     {
-        if (_dragging || _editor.Visibility == Visibility.Visible || (float)Value != (float)expected) return;
-        _suppressEchoUntil = DateTime.MinValue;
-        SetValueInternal(_synchronizedValue);
+        _awaitingAnswer = false;
+        if (!_dragging) SetValueInternal(_synchronizedValue);
     }
 
     private void CancelDrag()
     {
         _editor.Visibility = Visibility.Collapsed;
         _dragging = false;
-        _suppressEchoUntil = DateTime.MinValue;
+        _awaitingAnswer = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
         SetValueInternal(_synchronizedValue);
         InvalidateVisual();
@@ -140,7 +142,7 @@ public sealed class KnobControl : FrameworkElement
     private void ResetToDefault()
     {
         SetValueInternal(DefaultValue);
-        SuppressEchoBriefly();
+        HoldUntilAnswered();
         ValueCommitted?.Invoke(Value);
     }
 
@@ -195,7 +197,7 @@ public sealed class KnobControl : FrameworkElement
         if (!_dragging) return;
         _dragging = false;
         ReleaseMouseCapture();
-        SuppressEchoBriefly();
+        HoldUntilAnswered();
         InvalidateVisual();
         ValueCommitted?.Invoke(Value);
         e.Handled = true;
@@ -207,7 +209,7 @@ public sealed class KnobControl : FrameworkElement
         double nv = Snap(Math.Clamp(Value + (e.Delta > 0 ? Step : -Step), Minimum, Maximum));
         if (Math.Abs(nv - Value) < 1e-9) return;
         SetValueInternal(nv);
-        SuppressEchoBriefly();
+        HoldUntilAnswered();
         ValueCommitted?.Invoke(nv);
         e.Handled = true;
     }
@@ -226,14 +228,14 @@ public sealed class KnobControl : FrameworkElement
         if (e.Key is Key.Up or Key.Down or Key.Left or Key.Right or Key.Home or Key.End)
         {
             nv = Math.Clamp(nv, Minimum, Maximum);
-            if (Math.Abs(nv - Value) >= 1e-9) { SetValueInternal(nv); SuppressEchoBriefly(); ValueCommitted?.Invoke(nv); }
+            if (Math.Abs(nv - Value) >= 1e-9) { SetValueInternal(nv); HoldUntilAnswered(); ValueCommitted?.Invoke(nv); }
             e.Handled = true;
         }
     }
 
     private void BeginEdit(MouseButtonEventArgs e)
     {
-        _editor.Text = Step >= 1 ? Value.ToString("0") : Value.ToString("0.##");
+        _editor.Text = _editorInitialText = Step >= 1 ? Value.ToString("0") : Value.ToString("0.##");
         if (_editor.Parent == null)
         {
             var host = VisualTreeHelper.GetParent(this) as System.Windows.Controls.Panel;
@@ -283,11 +285,13 @@ public sealed class KnobControl : FrameworkElement
     private void CommitEditor()
     {
         if (_editor.Visibility != Visibility.Visible) return;
-        if (double.TryParse(_editor.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+        // The shown text is rounded, so leaving it untouched must not send the rounded value.
+        if (_editor.Text != _editorInitialText
+            && double.TryParse(_editor.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
         {
             v = Snap(Math.Clamp(v, Minimum, Maximum));
             SetValueInternal(v);
-            SuppressEchoBriefly();
+            HoldUntilAnswered();
             _editor.Visibility = Visibility.Collapsed;
             ValueCommitted?.Invoke(v);
         }

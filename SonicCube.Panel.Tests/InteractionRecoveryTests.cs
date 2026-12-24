@@ -98,12 +98,12 @@ public sealed partial class SimulationTests
 
         var send = (KnobControl)mic.FindName("SendKnob");
         send.Value = 29; // This round trip exercises binary float conversion at the view boundary.
-        InvokePrivate(send, "SuppressEchoBriefly");
+        InvokePrivate(send, "HoldUntilAnswered");
         InvokePrivate(remote, "SendFloat", CommandAddress.WithLocation(CommandAddress.Send, 0), ValueMapping.SendToProtocol(29));
         Assert.AreEqual(ValueMapping.SendToUi(0.1f), send.Value);
         var pan = (PanSliderControl)mic.FindName("Pan");
         pan.Value = 20;
-        InvokePrivate(pan, "SuppressEchoBriefly");
+        InvokePrivate(pan, "HoldUntilAnswered");
         InvokePrivate(remote, "SendFloat", CommandAddress.WithLocation(CommandAddress.Phase, 0), 20f);
         Assert.AreEqual(10, pan.Value);
 
@@ -112,7 +112,7 @@ public sealed partial class SimulationTests
         var comp = Field<AlgorithmEditorView>(effects, "_comp");
         var compKnob = (KnobControl)((Grid)comp.FindName("KnobHost")).Children[0];
         compKnob.Value = 70;
-        InvokePrivate(compKnob, "SuppressEchoBriefly");
+        InvokePrivate(compKnob, "HoldUntilAnswered");
         InvokePrivate(remote, "SendFxParam", FxCatalog.ModuleComp, 0, 70f);
         Assert.AreEqual(20, compKnob.Value);
 
@@ -120,7 +120,7 @@ public sealed partial class SimulationTests
         var graph = Field<GlobalEqEditorView>(effects, "_graphEq");
         var volume = (LinearFaderControl)graph.FindName("Vol");
         volume.Value = 20;
-        InvokePrivate(volume, "SuppressEchoBriefly");
+        InvokePrivate(volume, "HoldUntilAnswered");
         InvokePrivate(remote, "SendFxParam", FxCatalog.ModuleGraphEq, 7, 70f);
         Assert.AreEqual(0, volume.Value);
         Assert.AreEqual("0", ((TextBlock)graph.FindName("VolValue")).Text);
@@ -129,7 +129,7 @@ public sealed partial class SimulationTests
         var rvbKnob = ((Grid)reverb.FindName("KnobHost")).Children.OfType<KnobControl>().First();
         var definition = FxCatalog.GetModule(FxCatalog.ModuleRvb)!.Algorithms[0].Params[0];
         rvbKnob.Value = definition.Max;
-        InvokePrivate(rvbKnob, "SuppressEchoBriefly");
+        InvokePrivate(rvbKnob, "HoldUntilAnswered");
         InvokePrivate(remote, "SendFxParam", FxCatalog.ModuleRvb, definition.AlgId, definition.Max);
         Assert.AreEqual((double)definition.Default, rvbKnob.Value);
     }

@@ -314,15 +314,13 @@ public partial class EffectSectionView : UserControl
         _suppressHpf = false;
     }
 
-    public void FailFxWrite(int module, int param, float expected)
+    public void CompleteFxWrite(int module, int param)
     {
-        _comp?.FailFxWrite(module, param, expected);
-        _inst?.FailFxWrite(module, param, expected);
-        _eq2?.FailFxWrite(module, param, expected);
-        _graphEq?.FailFxWrite(module, param, expected);
+        _comp?.CompleteFxWrite(module, param);
+        _inst?.CompleteFxWrite(module, param);
+        _eq2?.CompleteFxWrite(module, param);
+        _graphEq?.CompleteFxWrite(module, param);
     }
-
-    public void CompleteFxWrite(int module, int param) => _graphEq?.CompleteFxWrite(module, param);
 
     public void ResetSynchronization() => _graphEq?.ResetSynchronization();
 

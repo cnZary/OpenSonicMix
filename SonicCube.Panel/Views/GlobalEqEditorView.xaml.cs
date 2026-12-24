@@ -43,16 +43,11 @@ public partial class GlobalEqEditorView : System.Windows.Controls.UserControl
             System.Windows.Input.Keyboard.ClearFocus();
     }
 
-    public void FailFxWrite(int module, int param, float expected)
-    {
-        if (module != FxCatalog.ModuleGraphEq) return;
-        if (param == VolumeParameter) Vol.FailPendingWrite(ValueMapping.GlobalEqVolToUi(expected));
-        else Eq.CompletePendingWrite(param);
-    }
-
     public void CompleteFxWrite(int module, int param)
     {
-        if (module == FxCatalog.ModuleGraphEq && param != VolumeParameter) Eq.CompletePendingWrite(param);
+        if (module != FxCatalog.ModuleGraphEq) return;
+        if (param == VolumeParameter) Vol.CompletePendingWrite();
+        else Eq.CompletePendingWrite(param);
     }
 
     public void ResetSynchronization() => Eq.ResetSynchronization();

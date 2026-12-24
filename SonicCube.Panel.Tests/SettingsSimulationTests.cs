@@ -82,7 +82,7 @@ public sealed partial class SimulationTests
         var mic = Field<InputChannelView>(window, "Mic1");
         var send = (KnobControl)mic.FindName("SendKnob")!;
         send.Value = 90;
-        InvokePrivate(send, "SuppressEchoBriefly");
+        InvokePrivate(send, "HoldUntilAnswered");
         InvokePrivate(window, "SendFloat", CommandAddress.WithLocation(CommandAddress.Send, 0), 0.9f);
         Assert.AreEqual(0.9f, Field<PresetState>(window, "_preset").Send[0]);
         InvokePrivate(window, "OnFullResetRequested");
@@ -92,7 +92,7 @@ public sealed partial class SimulationTests
         var remote = new KnobControl();
         remote.Configure(0, 100, 1, 0, "SEND");
         remote.Value = 90;
-        InvokePrivate(remote, "SuppressEchoBriefly");
+        InvokePrivate(remote, "HoldUntilAnswered");
         remote.SetValueSilently(25);
         Assert.AreEqual(90.0, remote.Value, "Remote controls must retain their echo protection.");
     }

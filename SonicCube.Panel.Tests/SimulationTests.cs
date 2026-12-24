@@ -259,6 +259,7 @@ public sealed partial class SimulationTests
             AssertGlobalEqZeroLine();
             AssertSimulatedEqKeepsBothValues(window);
             AssertEqStaysPutWhileTrayAnswers();
+            AssertControlsStayPutUntilSlowTrayAnswers();
         }
         finally { StopSimulationTimer(window); }
     }

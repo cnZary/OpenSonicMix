@@ -314,6 +314,9 @@ public partial class MainWindow : Window
         if (!connected)
         {
             _synced = false;
+            // These answers are no longer delivered, so no control may keep waiting for one.
+            foreach (uint address in _floatRequests.Keys) CompleteFloatWrite(address);
+            foreach (var (module, parameter) in _fxRequests.Keys) CompleteFxWrite(module, parameter);
             _floatRequests.Clear();
             _fxRequests.Clear();
             ResetVolumeSynchronization();
@@ -408,18 +411,20 @@ public partial class MainWindow : Window
             () => _floatRequests.TryGetValue(address, out var current) && current == generation);
         if (_closing || !_floatRequests.TryGetValue(address, out var latest) || latest != generation) return;
         _floatRequests.Remove(address);
-        if (response?.ErrorCode == "superseded") return;
         if (CommandAddress.TypeOf(address) == CommandAddress.VolumePot)
         {
+            if (response?.ErrorCode == "superseded") return;
             int channel = CommandAddress.LocationOf(address);
             if (channel < 4)
                 CompleteVolumeWrite(channel, value, response?.Success == true);
         }
-        else if (response?.Success != true)
-        {
-            Mic1.FailFloatWrite(address, value);
-            Line2.FailFloatWrite(address, value);
-        }
+        else CompleteFloatWrite(address);
+    }
+
+    private void CompleteFloatWrite(uint address)
+    {
+        Mic1.CompleteFloatWrite(address);
+        Line2.CompleteFloatWrite(address);
     }
 
     private async Task SendFxWithFeedbackAsync(int module, int parameter, float value)
@@ -427,17 +432,17 @@ public partial class MainWindow : Window
         var key = (module, parameter);
         long generation = ++_requestGeneration;
         _fxRequests[key] = generation;
-        var response = await SendSafe(() => _client!.SetFxParamAsync(module, parameter, value, _lifetime.Token),
+        await SendSafe(() => _client!.SetFxParamAsync(module, parameter, value, _lifetime.Token),
             () => _fxRequests.TryGetValue(key, out var current) && current == generation);
         if (_closing || !_fxRequests.TryGetValue(key, out var latest) || latest != generation) return;
         _fxRequests.Remove(key);
-        if (response?.Success == true || response?.ErrorCode == "superseded")
-        {
-            Fx.CompleteFxWrite(module, parameter);
-            return;
-        }
-        Fx.FailFxWrite(module, parameter, value);
-        Rvb.FailFxWrite(module, parameter, value);
+        CompleteFxWrite(module, parameter);
+    }
+
+    private void CompleteFxWrite(int module, int parameter)
+    {
+        Fx.CompleteFxWrite(module, parameter);
+        Rvb.CompleteFxWrite(module, parameter);
     }
 
     private void ResetVolumeSynchronization()

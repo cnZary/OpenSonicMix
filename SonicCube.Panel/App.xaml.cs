@@ -66,15 +66,8 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    private static void LogCrash(string source, Exception? ex)
-    {
-        try
-        {
-            var dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SonicCubePanel");
-            System.IO.Directory.CreateDirectory(dir);
-            System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "panel_crash.log"),
-                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {source}: {ex}\n\n");
-        }
-        catch { }
-    }
+    private static readonly CrashLog Crashes = new(System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SonicCubePanel", "panel_crash.log"));
+
+    private static void LogCrash(string source, Exception? ex) => Crashes.Write(source, ex);
 }

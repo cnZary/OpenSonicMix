@@ -85,13 +85,10 @@ public partial class InputChannelView : UserControl
 
     public void SetMeter(float l, float r) => Meter.SetLevelDb(l, r);
 
-    public void FailFloatWrite(uint address, float expected)
+    public void CompleteFloatWrite(uint address)
     {
-        if (address == CommandAddress.WithLocation(CommandAddress.Send, _ch)
-            && ValueMapping.SendToProtocol(SendKnob.Value) == expected)
-            SendKnob.FailPendingWrite(SendKnob.Value);
-        else if (address == CommandAddress.WithLocation(CommandAddress.Phase, _ch))
-            Pan.FailPendingWrite(expected);
+        if (address == CommandAddress.WithLocation(CommandAddress.Send, _ch)) SendKnob.CompletePendingWrite();
+        else if (address == CommandAddress.WithLocation(CommandAddress.Phase, _ch)) Pan.CompletePendingWrite();
     }
 
     private void ApplyLocalization()

@@ -115,12 +115,12 @@ public partial class ReverbView : UserControl
             System.Windows.Input.Keyboard.ClearFocus();
     }
 
-    public void FailFxWrite(int module, int param, float expected)
+    public void CompleteFxWrite(int module, int param)
     {
         if (module != FxCatalog.ModuleRvb || CurrentAlg is not { } alg) return;
         for (int i = 0; i < alg.Params.Length && i < _knobs.Count; i++)
             if (alg.Params[i].AlgId == param)
-                _knobs[i].FailPendingWrite(expected);
+                _knobs[i].CompletePendingWrite();
     }
 
     private void ApplyLocalization()

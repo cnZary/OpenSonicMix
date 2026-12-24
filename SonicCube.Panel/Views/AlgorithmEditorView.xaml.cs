@@ -15,7 +15,7 @@ namespace SonicCube.Panel.Views;
 public partial class AlgorithmEditorView : UserControl
 {
     private readonly int _module;
-    private readonly List<(FrameworkElement Element, Action<float> Sync, Action<float> Fail)> _editors = new();
+    private readonly List<(FrameworkElement Element, Action<float> Sync, Action Complete)> _editors = new();
     private bool _suppressAlg;
 
     public event Action<int /*fxId*/>? AlgorithmChangeRequested;
@@ -79,7 +79,7 @@ public partial class AlgorithmEditorView : UserControl
 
     private bool UsesFader(FxParamDef p) => _module == FxCatalog.ModuleEq || p.WidgetType == 3;
 
-    private (FrameworkElement Element, Action<float> Sync, Action<float> Fail) CreateKnob(FxParamDef p)
+    private (FrameworkElement Element, Action<float> Sync, Action Complete) CreateKnob(FxParamDef p)
     {
         var knob = new KnobControl
         {
@@ -89,10 +89,10 @@ public partial class AlgorithmEditorView : UserControl
         };
         knob.Configure(p.Min, p.Max, p.Step, p.Default, p.Name);
         knob.ValueCommitted += v => FxParamRequested?.Invoke(_module, p.AlgId, (float)v);
-        return (knob, v => knob.SetValueSilently(v), v => knob.FailPendingWrite(v));
+        return (knob, v => knob.SetValueSilently(v), knob.CompletePendingWrite);
     }
 
-    private (FrameworkElement Element, Action<float> Sync, Action<float> Fail) CreateFader(FxParamDef p)
+    private (FrameworkElement Element, Action<float> Sync, Action Complete) CreateFader(FxParamDef p)
     {
         var column = new Grid();
         column.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -122,7 +122,7 @@ public partial class AlgorithmEditorView : UserControl
         column.Children.Add(label);
         column.Children.Add(fader);
         column.Children.Add(readout);
-        return (column, v => fader.SetValueSilently(v), v => fader.FailPendingWrite(v));
+        return (column, v => fader.SetValueSilently(v), fader.CompletePendingWrite);
     }
 
     private void ArrangeParameters()
@@ -179,11 +179,11 @@ public partial class AlgorithmEditorView : UserControl
             System.Windows.Input.Keyboard.ClearFocus();
     }
 
-    public void FailFxWrite(int module, int param, float expected)
+    public void CompleteFxWrite(int module, int param)
     {
         if (module != _module || CurrentAlg is not { } alg) return;
         for (int i = 0; i < alg.Params.Length && i < _editors.Count; i++)
             if (alg.Params[i].AlgId == param)
-                _editors[i].Fail(expected);
+                _editors[i].Complete();
     }
 }

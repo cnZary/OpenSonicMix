@@ -222,20 +222,20 @@ public sealed class ControlInteractionTests
     [DataRow("knob")]
     [DataRow("pan")]
     [DataRow("linear")]
-    public void FailedContinuousWrite_RestoresTheOnlySnapshotAndAllowsRetry(string kind)
+    public void AnsweredContinuousWrite_ShowsTheRetainedSnapshotAndAllowsRetry(string kind)
     {
         var control = CreateContinuousControl(kind);
         Invoke(control, "SetValueSilently", 10.0);
         Wheel(control);
         Assert.AreEqual(11.0, ContinuousValue(control));
         Invoke(control, "SetValueSilently", 12.0);
-        Assert.AreEqual(11.0, ContinuousValue(control), "The readback is retained while echo is suppressed.");
-        Invoke(control, "FailPendingWrite", 11.0);
-        Assert.AreEqual(12.0, ContinuousValue(control), "Failure must show the retained readback immediately.");
+        Assert.AreEqual(11.0, ContinuousValue(control), "The snapshot is retained until the write is answered.");
+        Invoke(control, "CompletePendingWrite");
+        Assert.AreEqual(12.0, ContinuousValue(control), "The answer must show the retained snapshot immediately.");
         Wheel(control);
         Assert.AreEqual(13.0, ContinuousValue(control));
         Invoke(control, "SetValueSilently", 12.0);
-        Invoke(control, "FailPendingWrite", 13.0);
+        Invoke(control, "CompletePendingWrite");
         Assert.AreEqual(12.0, ContinuousValue(control));
     }
 
@@ -243,19 +243,16 @@ public sealed class ControlInteractionTests
     [DataRow("knob")]
     [DataRow("pan")]
     [DataRow("linear")]
-    public void OldContinuousFailure_DoesNotReplaceNewerValueOrNewDrag(string kind)
+    public void ContinuousAnswer_DoesNotMoveANewDrag(string kind)
     {
         var control = CreateContinuousControl(kind);
         Invoke(control, "SetValueSilently", 10.0);
         Wheel(control);
-        Wheel(control);
         Invoke(control, "SetValueSilently", 10.0);
-        Invoke(control, "FailPendingWrite", 11.0);
-        Assert.AreEqual(12.0, ContinuousValue(control));
         // A new drag may initially still have the previous committed value.
         SetField(control, "_dragging", true);
-        Invoke(control, "FailPendingWrite", 12.0);
-        Assert.AreEqual(12.0, ContinuousValue(control));
+        Invoke(control, "CompletePendingWrite");
+        Assert.AreEqual(11.0, ContinuousValue(control));
         Interrupt(control, "capture");
         Assert.AreEqual(10.0, ContinuousValue(control));
     }
@@ -276,19 +273,19 @@ public sealed class ControlInteractionTests
         Interrupt(control, interruption);
         Assert.AreEqual(12.0, ContinuousValue(control));
         Invoke(control, "SetValueSilently", 14.0);
-        Assert.AreEqual(14.0, ContinuousValue(control), "Interruption must clear the echo window too.");
+        Assert.AreEqual(14.0, ContinuousValue(control), "Interruption must stop waiting for the answer too.");
     }
 
     [TestMethod]
-    public void Knob_FastTextFailureRestoresAuthorityButEarlierFailurePreservesAnActiveEditor()
+    public void Knob_FastTextAnswerShowsAuthorityAndEarlierAnswerPreservesTypedText()
     {
         var knob = new KnobControl();
         knob.Configure(0, 100, 1, 10, "Send");
         var editor = Field<TextBox>(knob, "_editor");
-        knob.ValueCommitted += value =>
+        knob.ValueCommitted += _ =>
         {
             knob.SetValueSilently(12);
-            knob.FailPendingWrite(value);
+            knob.CompletePendingWrite();
         };
         editor.Text = "30";
         editor.Visibility = Visibility.Visible;
@@ -297,9 +294,54 @@ public sealed class ControlInteractionTests
         knob.Value = 30;
         editor.Text = "40";
         editor.Visibility = Visibility.Visible;
-        knob.FailPendingWrite(30);
-        Assert.AreEqual(30, knob.Value);
+        knob.CompletePendingWrite();
+        Assert.AreEqual(12, knob.Value);
         Assert.AreEqual("40", editor.Text);
+        Assert.AreEqual(Visibility.Visible, editor.Visibility);
+    }
+
+    [TestMethod]
+    [DataRow(1.0, 29.4, "29", "35", 35.0)]
+    [DataRow(0.01, 1.2345, "1.23", "1.5", 1.5)]
+    public void Knob_LeavingTheNumberUntouchedKeepsAndSendsNothing(double step, double value, string shown, string typed, double expected)
+    {
+        var knob = new KnobControl();
+        knob.Configure(0, 100, step, 0, "Send");
+        _ = new Grid { Children = { knob } }; // The editor opens inside the knob's parent.
+        var sent = new List<double>();
+        knob.ValueCommitted += sent.Add;
+        var editor = Field<TextBox>(knob, "_editor");
+        void Open()
+        {
+            Invoke(knob, "BeginEdit", new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+            Assert.AreEqual(Visibility.Visible, editor.Visibility);
+        }
+        void PressEnter() => editor.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, new TestPresentationSource(), 0, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
+
+        knob.SetValueSilently(value);
+        foreach (var leave in new Action[] { () => editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent)), PressEnter })
+        {
+            Open();
+            Assert.AreEqual(shown, editor.Text);
+            leave();
+            Assert.AreEqual(Visibility.Collapsed, editor.Visibility);
+            Assert.AreEqual(value, knob.Value);
+            Assert.IsEmpty(sent);
+        }
+
+        // A snapshot that arrives while the number is open must survive as well.
+        Open();
+        knob.SetValueSilently(value + 1);
+        PressEnter();
+        Assert.AreEqual(value + 1, knob.Value);
+        Assert.IsEmpty(sent);
+
+        Open();
+        editor.Text = typed;
+        PressEnter();
+        Assert.HasCount(1, sent);
+        Assert.AreEqual(expected, sent[0], 1e-9);
+        Assert.AreEqual(expected, knob.Value, 1e-9);
     }
 
     private static FrameworkElement CreateContinuousControl(string kind) => kind switch
