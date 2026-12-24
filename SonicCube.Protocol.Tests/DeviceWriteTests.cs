@@ -1,0 +1,215 @@
+using SonicCube.Protocol.Commands;
+using SonicCube.Protocol.Frames;
+using SonicCube.Protocol.Models;
+using SonicCube.Shared.Midi;
+using SonicCube.Tray.Device;
+using SonicCube.Tray.Settings;
+
+namespace SonicCube.Protocol.Tests;
+
+/// <summary>Drives the coordinator end to end against an emulated device; no real MIDI port is opened.</summary>
+[TestClass]
+public sealed class DeviceWriteTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+
+    [TestMethod]
+    public async Task Send_LostSmallChange_IsRetried()
+    {
+        using var device = new EmulatedDevice { IgnoredWrites = 1 };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.SetParameterFloatAsync(CommandAddress.Send, 0.01f, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(r.Success, r.ErrorDetail);
+            Assert.AreEqual(0.01f, device.Send0);
+            Assert.AreEqual(2, device.WriteCount);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task GlobalEqQ_LostSmallChange_IsReportedAsFailure()
+    {
+        using var device = new EmulatedDevice { IgnoredWrites = int.MaxValue };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.SetFxParameterAsync(FxCatalog.ModuleGraphEq, 3, 0.01f, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.AreEqual("verify", r.ErrorCode);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    [DataRow(CommandAddress.Efx)]
+    [DataRow(CommandAddress.Mono)]
+    public async Task Switch_AppliedButReplyLost_SucceedsAfterReadingDevice(uint address)
+    {
+        using var device = new EmulatedDevice { DropWriteReplies = true };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.SetParameterAsync(address, 1, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(r.Success, r.ErrorDetail);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task Switch_WriteNeverApplied_ReportsTimeout()
+    {
+        using var device = new EmulatedDevice { DropWriteReplies = true, IgnoredWrites = int.MaxValue };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.SetParameterAsync(CommandAddress.Efx, 1, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.AreEqual("timeout", r.ErrorCode);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task Toggle_ReplyLost_SucceedsAndUpdatesState()
+    {
+        using var device = new EmulatedDevice { DropWriteReplies = true };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            foreach (int expected in new[] { 1, 0 })
+            {
+                var r = await coordinator.ToggleSwitchAsync(QuickSwitch.Efx, ActionSource.ManualTray).WaitAsync(Limit);
+                Assert.IsTrue(r.Success, r.ErrorDetail);
+                Assert.AreEqual(expected, coordinator.GetSwitchStates().Efx);
+                Assert.AreEqual(expected, device.Efx);
+            }
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    [DataRow(false, 1)]
+    [DataRow(true, 0)]
+    public async Task StartupActions_AfterFailedLaunchConnection(bool switchModes, int expectedEfx)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "soniccube-test-" + Guid.NewGuid().ToString("N"));
+        using var device = new EmulatedDevice();
+        var launchFailed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool available = false;
+        var coordinator = new DeviceCoordinator(() =>
+        {
+            if (Volatile.Read(ref available)) return device.OpenSession();
+            launchFailed.TrySetResult();
+            throw new MidiException("not present");
+        }, () => true);
+        var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
+        settings.ApplyUpdate(s => { s.Mode = WorkMode.FastConnection; s.Startup.EnableEFX = true; });
+        var manager = new WorkModeManager(coordinator, settings);
+        try
+        {
+            manager.Start();
+            await launchFailed.Task.WaitAsync(Limit);
+            if (switchModes)
+            {
+                manager.SetMode(WorkMode.LowResource);
+                manager.SetMode(WorkMode.FastConnection);
+            }
+            // Let commands queued against the missing device finish, then bring it online as the Panel would.
+            await coordinator.EnqueueAndWaitAsync(_ => Task.FromResult(CommandResult.Ok())).WaitAsync(Limit);
+            Volatile.Write(ref available, true);
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+
+            // The monitor loop runs every 2 seconds.
+            var deadline = DateTime.UtcNow.AddSeconds(expectedEfx == 1 ? 8 : 3);
+            while (device.Efx == 0 && DateTime.UtcNow < deadline) await Task.Delay(50);
+            Assert.AreEqual(expectedEfx, device.Efx);
+        }
+        finally
+        {
+            manager.Shutdown();
+            coordinator.Shutdown();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
+    private sealed class EmulatedDevice : IDisposable
+    {
+        private const int FxOffset = 16 + 6 * 4;
+        private const int SendOffset = FxOffset + 96 * 4 + 8 + 6 * 4;
+        private const int MonoOffset = SendOffset + 2 * 4;
+        private readonly byte[] _preset = new byte[MonoOffset + 2];
+        private readonly byte[] _global = new byte[8];
+        private readonly CancellationTokenSource _stop = new();
+
+        public int IgnoredWrites;
+        public bool DropWriteReplies;
+        public int WriteCount;
+        public int Efx => Volatile.Read(ref _global[2]);
+        public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
+
+        public DeviceSession OpenSession()
+        {
+            var api = new MidiLifecycleTests.FakeWinMm();
+            var midi = new MidiDevice(api);
+            midi.Open(0, 0, "fake input", "fake output");
+            _ = Task.Run(() => RunAsync(api));
+            return new DeviceSession(midi) { ResponseTimeout = TimeSpan.FromMilliseconds(250) };
+        }
+
+        private async Task RunAsync(MidiLifecycleTests.FakeWinMm api)
+        {
+            var parser = new SysExFrame.Parser();
+            var messages = new List<(uint Address, byte[] Data)>();
+            await foreach (var header in api.Sent.Reader.ReadAllAsync(_stop.Token))
+            {
+                byte[] frame = api.ReadOutput(header);
+                api.CompleteOutput(header);
+                messages.Clear();
+                parser.Feed(frame, messages);
+                foreach (var (address, data) in messages)
+                {
+                    byte[]? reply = frame[8] == (byte)FrameFlag.Set ? Write(address, data) : address switch
+                    {
+                        CommandAddress.Preset => _preset,
+                        CommandAddress.Global => _global,
+                        _ => [],
+                    };
+                    if (reply is null) continue;
+                    foreach (var part in SysExFrame.Encode(address, FrameFlag.Set, reply))
+                    {
+                        while (api.AvailableInputCount == 0) await Task.Delay(1, _stop.Token);
+                        api.Deliver(part);
+                    }
+                }
+            }
+        }
+
+        private byte[]? Write(uint address, byte[] data)
+        {
+            WriteCount++;
+            bool applied = IgnoredWrites == 0;
+            if (!applied && IgnoredWrites != int.MaxValue) IgnoredWrites--;
+            switch (address)
+            {
+                case CommandAddress.Send:
+                    if (applied) data.CopyTo(_preset, SendOffset);
+                    return null; // Float writes are never acknowledged.
+                case CommandAddress.FxParameter:
+                    if (applied)
+                        data.AsSpan(8, 4).CopyTo(_preset.AsSpan(FxOffset
+                            + (Payload.ReadInt32(data) * 16 + Payload.ReadInt32(data.AsSpan(4))) * 4));
+                    return null;
+                case CommandAddress.Mono:
+                    if (applied) _preset[MonoOffset] = data[0];
+                    break;
+                case CommandAddress.Efx:
+                    if (applied) Volatile.Write(ref _global[2], data[0]);
+                    break;
+            }
+            return DropWriteReplies ? null : data;
+        }
+
+        public void Dispose() => _stop.Cancel();
+    }
+}

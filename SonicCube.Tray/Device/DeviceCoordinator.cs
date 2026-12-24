@@ -116,8 +116,16 @@ public sealed class DeviceCoordinator
     /// <summary>是否有待执行或进行中的命令(阻止空闲断开)。</summary>
     public bool HasPendingWork => _commands.HasPendingWork;
 
-    public DeviceCoordinator()
+    private readonly Func<DeviceSession> _openSession;
+    private readonly Func<bool>? _connectionAlive;
+
+    public DeviceCoordinator() : this(DeviceSession.OpenFirst) { }
+
+    /// <summary>Test seam: supplies sessions and port presence without touching real MIDI ports.</summary>
+    internal DeviceCoordinator(Func<DeviceSession> openSession, Func<bool>? connectionAlive = null)
     {
+        _openSession = openSession;
+        _connectionAlive = connectionAlive;
         _commands = new((code, ex) =>
         {
             if (ex is not null) Logging.Logger.Error("Cmd", $"命令异常: {ex.Message}");
@@ -167,7 +175,7 @@ public sealed class DeviceCoordinator
             DisposeSession();
             Logging.Logger.Info("Device", "枚举并打开 MIDI 端口...");
 
-            var session = await Task.Run(() => DeviceSession.OpenFirst(), ct).ConfigureAwait(false);
+            var session = await Task.Run(_openSession, ct).ConfigureAwait(false);
             session.MetersReceived += OnMeters;
             session.MessageReceived += OnDeviceMessage;
             session.RawFrame += OnRawFrame;
@@ -211,6 +219,7 @@ public sealed class DeviceCoordinator
     /// </summary>
     public bool IsConnectionAlive()
     {
+        if (_connectionAlive != null) return _connectionAlive();
         try
         {
             DeviceSession? s;
@@ -344,45 +353,23 @@ public sealed class DeviceCoordinator
 
     private async Task<CommandResult> DoToggleAsync(QuickSwitch sw, CancellationToken ct)
     {
-        var s = _session!;
-        switch (sw)
+        if (sw == QuickSwitch.Mono) return await ToggleMonoAsync(ct).ConfigureAwait(false);
+        (uint address, string name) = sw switch
         {
-            case QuickSwitch.Phantom48V:
-            {
-                int cur = s.Global.Phantom48V;
-                int target = cur == 1 ? 0 : 1;
-                await s.SetIntAsync(CommandAddress.Phantom48V, target, ct).ConfigureAwait(false);
-                return s.Global.Phantom48V == target ? CommandResult.Ok() : CommandResult.Fail("verify", "48V 回包值与目标不符");
-            }
-            case QuickSwitch.Efx:
-            {
-                int cur = s.Global.Efx, target = cur == 1 ? 0 : 1;
-                await s.SetIntAsync(CommandAddress.Efx, target, ct).ConfigureAwait(false);
-                return s.Global.Efx == target ? CommandResult.Ok() : CommandResult.Fail("verify", "EFX 回包值与目标不符");
-            }
-            case QuickSwitch.Monitor:
-            {
-                int cur = s.Global.Monitor, target = cur == 1 ? 0 : 1;
-                await s.SetIntAsync(CommandAddress.Monitor, target, ct).ConfigureAwait(false);
-                return s.Global.Monitor == target ? CommandResult.Ok() : CommandResult.Fail("verify", "MONITOR 回包值与目标不符");
-            }
-            case QuickSwitch.OnAir:
-            {
-                int cur = s.Global.OnAir, target = cur == 1 ? 0 : 1;
-                await s.SetIntAsync(CommandAddress.OnAir, target, ct).ConfigureAwait(false);
-                return s.Global.OnAir == target ? CommandResult.Ok() : CommandResult.Fail("verify", "ONAIR 回包值与目标不符");
-            }
-            case QuickSwitch.MasterMute:
-            {
-                int cur = s.Global.MasterMute, target = cur == 1 ? 0 : 1;
-                await s.SetIntAsync(CommandAddress.MasterMute, target, ct).ConfigureAwait(false);
-                return s.Global.MasterMute == target ? CommandResult.Ok() : CommandResult.Fail("verify", "总静音回包值与目标不符");
-            }
-            case QuickSwitch.Mono:
-                return await ToggleMonoAsync(ct).ConfigureAwait(false);
-            default:
-                return CommandResult.Fail("unknown", "未知开关");
-        }
+            QuickSwitch.Phantom48V => (CommandAddress.Phantom48V, "48V"),
+            QuickSwitch.Efx => (CommandAddress.Efx, "EFX"),
+            QuickSwitch.Monitor => (CommandAddress.Monitor, "MONITOR"),
+            QuickSwitch.OnAir => (CommandAddress.OnAir, "ONAIR"),
+            QuickSwitch.MasterMute => (CommandAddress.MasterMute, "总静音"),
+            _ => (0u, ""),
+        };
+        if (address == 0) return CommandResult.Fail("unknown", "未知开关");
+
+        int target = ReadCurrentInt(address) == 1 ? 0 : 1;
+        var r = await WriteIntVerifiedAsync(address, target, ct).ConfigureAwait(false);
+        if (!r.Success) return r;
+        // A reply can also carry a value other than the one requested.
+        return ReadCurrentInt(address) == target ? r : CommandResult.Fail("verify", $"{name} 回包值与目标不符");
     }
 
     /// <summary>
@@ -424,16 +411,32 @@ public sealed class DeviceCoordinator
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            // 回包超时:读回验证设备当前实际值。
-            int cur = ReadCurrentInt(fullAddress);
-            if (cur == value) return CommandResult.Ok();
+            // The write may have been applied even though its reply was lost. The cache was not
+            // updated either, so read the containing page from the device before deciding.
+            if (ReadCurrentInt(fullAddress) != int.MinValue) // MinValue: the address has no readable state
+            {
+                uint page = (fullAddress & 0xFF) == 0x11 ? CommandAddress.Global : CommandAddress.Preset;
+                try { await s.RequestAsync(page, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return CommandResult.Fail("timeout", "设备未确认写入且读回超时");
+                }
+                if (ReadCurrentInt(fullAddress) == value) return CommandResult.Ok();
+            }
             return CommandResult.Fail("timeout", "设备未确认写入");
         }
     }
 
+    // Read-back tolerance must stay below one control step, or a lost small change looks applied.
+    private const float DefaultTolerance = 0.05f;
+    // SEND (0..1) and the Global EQ Q both move in steps of 0.01.
+    private const float FineTolerance = 0.005f;
+    private const int GlobalEqQParameter = 3;
+
     private async Task<CommandResult> WriteFloatVerifiedAsync(uint fullAddress, float value, CancellationToken ct)
     {
         var s = _session!;
+        float tolerance = CommandAddress.TypeOf(fullAddress) == CommandAddress.Send ? FineTolerance : DefaultTolerance;
         // float 参数(PHASE/SEND/VOLPOT)设备不回确认包且偶发丢包:发送→读回,不一致重发,最多 3 次。
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -449,10 +452,10 @@ public sealed class DeviceCoordinator
                 continue;
             }
             float cur = ReadCurrentFloat(fullAddress);
-            if (Math.Abs(cur - value) < 0.05f) return CommandResult.Ok();
+            if (Math.Abs(cur - value) < tolerance) return CommandResult.Ok();
         }
         float final = ReadCurrentFloat(fullAddress);
-        return CommandResult.Fail("verify", $"读回值 {final:0.00} 与目标 {value:0.00} 不符");
+        return CommandResult.Fail("verify", $"读回值 {final:0.000} 与目标 {value:0.000} 不符");
     }
 
     private int ReadCurrentInt(uint fullAddress)
@@ -551,6 +554,8 @@ public sealed class DeviceCoordinator
             var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
             if (!c.Success) return c;
             var s = _session!;
+            float tolerance = module == FxCatalog.ModuleGraphEq && paramIndex == GlobalEqQParameter
+                ? FineTolerance : DefaultTolerance;
             // FX 参数(float)设备不回确认包且偶发丢包:发送→读回,不一致重发,最多 3 次。
             for (int attempt = 0; attempt < 3; attempt++)
             {
@@ -563,10 +568,10 @@ public sealed class DeviceCoordinator
                     continue;
                 }
                 float cur = s.Preset.GetFxPara(module, paramIndex);
-                if (Math.Abs(cur - value) < 0.05f) return CommandResult.Ok();
+                if (Math.Abs(cur - value) < tolerance) return CommandResult.Ok();
             }
             float final = s.Preset.GetFxPara(module, paramIndex);
-            return CommandResult.Fail("verify", $"FX 参数读回值 {final:0.00} 与目标 {value:0.00} 不符");
+            return CommandResult.Fail("verify", $"FX 参数读回值 {final:0.000} 与目标 {value:0.000} 不符");
         }, timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
 
     /// <summary>

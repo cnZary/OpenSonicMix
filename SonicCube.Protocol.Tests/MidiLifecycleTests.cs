@@ -320,7 +320,7 @@ public sealed class MidiLifecycleTests
         catch (OperationCanceledException) { }
     }
 
-    private sealed class FakeWinMm : IWinMmApi
+    internal sealed class FakeWinMm : IWinMmApi
     {
         [ThreadStatic] private static bool _inCallback;
         public static bool InNativeCallback => _inCallback;

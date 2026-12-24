@@ -24,6 +24,7 @@
     <Compile Include="..\SonicCube.Tray\Device\ActionSource.cs" Link="Tray\ActionSource.cs" />
     <Compile Include="..\SonicCube.Tray\Device\DeviceCoordinator.cs" Link="Tray\DeviceCoordinator.cs" />
     <Compile Include="..\SonicCube.Tray\Device\ReconnectBackoff.cs" Link="Tray\ReconnectBackoff.cs" />
+    <Compile Include="..\SonicCube.Tray\Device\WorkModeManager.cs" Link="Tray\WorkModeManager.cs" />
   </ItemGroup>
 
 </Project>

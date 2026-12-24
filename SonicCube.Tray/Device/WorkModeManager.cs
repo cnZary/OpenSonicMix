@@ -19,7 +19,8 @@ public sealed class WorkModeManager
     private CancellationTokenSource? _lifecycleCts; // 重连扫描 / 启动动作等待
     private long _lastHandledReconnectEpoch = -1;
     private bool _startupActionsDone;   // 本进程周期内初始启动动作只执行一次
-    private bool _reconnectPendingInitial; // 快速模式启动时设备不在,首次上线是否计入启动窗口
+    // Fast mode: startup actions are still owed because the device has not come online since launch.
+    private volatile bool _reconnectPendingInitial;
 
     public WorkMode CurrentMode => _settings.Current.Mode;
 
@@ -161,7 +162,12 @@ public sealed class WorkModeManager
                 await _coordinator.DisconnectAsync("设备端口消失");
             }
 
-            if (_coordinator.IsConnected) backoff.Reset();
+            if (_coordinator.IsConnected)
+            {
+                backoff.Reset();
+                // The Panel or a manual command may have made the first connection instead of this loop.
+                if (_reconnectPendingInitial) OnReconnected();
+            }
             else if (!_coordinator.HasPendingWork)
             {
                 // 检查端口是否还在(端口消失 = 设备掉线);若掉线则重连。
@@ -197,10 +203,12 @@ public sealed class WorkModeManager
         if (epoch == _lastHandledReconnectEpoch) return;
         _lastHandledReconnectEpoch = epoch;
 
-        // 若本次上线属于启动窗口内的首次连接,启动动作已由 StartFastConnectionDiscovery 执行,不重复。
+        // First time online since launch: the initial connection failed, so startup actions have not run yet.
         if (_reconnectPendingInitial)
         {
             _reconnectPendingInitial = false;
+            Logging.Logger.Info("Auto", $"设备首次上线(epoch={epoch}),执行启动自动动作");
+            _ = ExecuteStartupActionsOnceAsync(ActionSource.Startup);
             return;
         }
 
@@ -300,6 +308,8 @@ public sealed class WorkModeManager
         var mode = CurrentMode;
         if (old == mode) return;
         Logging.Logger.Info("Mode", $"工作模式切换: {old} → {mode}");
+        // Switching modes must never trigger automatic actions, including startup actions still owed.
+        _reconnectPendingInitial = false;
 
         if (mode == WorkMode.FastConnection)
         {
