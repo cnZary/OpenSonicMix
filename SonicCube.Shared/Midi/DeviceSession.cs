@@ -134,13 +134,20 @@ public sealed class DeviceSession : IDisposable
         Preset.FxModuleEn = src.FxModuleEn;
         Array.Copy(src.FxSlot, Preset.FxSlot, src.FxSlot.Length);
         Array.Copy(src.FxAlg, Preset.FxAlg, src.FxAlg.Length);
-        Array.Copy(src.FxParaVal, Preset.FxParaVal, src.FxParaVal.Length);
+        CopyFinite(src.FxParaVal, Preset.FxParaVal);
         Array.Copy(src.MuteSw, Preset.MuteSw, 4);
         Array.Copy(src.SoloSw, Preset.SoloSw, 2);
-        Array.Copy(src.VolPot, Preset.VolPot, 4);
-        Array.Copy(src.Phase, Preset.Phase, 2);
-        Array.Copy(src.Send, Preset.Send, 2);
+        CopyFinite(src.VolPot, Preset.VolPot);
+        CopyFinite(src.Phase, Preset.Phase);
+        CopyFinite(src.Send, Preset.Send);
         Preset.MonoSw = src.MonoSw;
+    }
+
+    // The cache feeds JSON snapshots, so it must never hold NaN or infinity; keep the last valid value.
+    private static void CopyFinite(float[] source, float[] target)
+    {
+        for (int i = 0; i < target.Length; i++)
+            if (float.IsFinite(source[i])) target[i] = source[i];
     }
 
     private void CopyGlobal(GlobalState src)

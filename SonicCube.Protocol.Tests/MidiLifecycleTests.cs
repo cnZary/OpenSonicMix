@@ -220,6 +220,28 @@ public sealed class MidiLifecycleTests
     }
 
     [TestMethod]
+    public async Task Session_PresetWithNonFiniteFloat_KeepsLastValidValue()
+    {
+        var api = new FakeWinMm();
+        using var device = Open(api);
+        using var session = new DeviceSession(device);
+        var messages = Channel.CreateUnbounded<uint>();
+        session.MessageReceived += (address, _) => messages.Writer.TryWrite(address);
+
+        // VolPot[0] and VolPot[1] follow 16 switch/slot bytes, 6 algorithms, 96 parameters and 8 switch bytes.
+        const int volume = 16 + 6 * 4 + 96 * 4 + 8;
+        foreach (var (first, second) in new[] { (-12f, -20f), (float.NaN, -6f) })
+        {
+            var preset = new byte[volume + 34];
+            Payload.Float32(first).CopyTo(preset, volume);
+            Payload.Float32(second).CopyTo(preset, volume + 4);
+            foreach (var frame in SysExFrame.Encode(CommandAddress.Preset, FrameFlag.Set, preset)) api.Deliver(frame);
+            await messages.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        CollectionAssert.AreEqual(new[] { -12f, -6f }, session.GetStateSnapshot(true).VolPot[..2]);
+    }
+
+    [TestMethod]
     public async Task Session_CloseOnFinalHandshakeReply_DoesNotRestoreConnectedState()
     {
         var api = new FakeWinMm { CompleteDuringSend = true };

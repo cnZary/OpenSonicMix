@@ -53,7 +53,11 @@ public sealed class GlobalState
     {
         var m = new float[10];
         for (int i = 0; i < 10 && i * 4 + 4 <= data.Length; i++)
-            m[i] = System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.Slice(i * 4));
+            m[i] = SanitizeMeter(System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(data.Slice(i * 4)));
         return m;
     }
+
+    // JSON cannot carry NaN or infinity. +Infinity stays full scale; NaN and -Infinity mean no signal.
+    private static float SanitizeMeter(float db) =>
+        float.IsFinite(db) ? db : float.IsPositiveInfinity(db) ? 0f : -100f;
 }

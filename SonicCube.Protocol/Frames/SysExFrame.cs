@@ -139,6 +139,20 @@ public static class SysExFrame
             int chunkLen = nibbleBytes / 2;
             if (offset + chunkLen > totalLen || totalLen > _reassembleBuf.Length) { ResetReassembly(); return; }
 
+            // Chunks must be contiguous. Checking only the highest offset would accept a message
+            // with a lost chunk and expose stale bytes from an earlier one.
+            if (offset == 0)
+            {
+                _receivedLen = 0;
+                _totalLen = totalLen;
+                _hasFrame = true;
+            }
+            else if (!_hasFrame || totalLen != _totalLen || offset != _receivedLen)
+            {
+                ResetReassembly();
+                return;
+            }
+
             // 解 nibble
             for (int i = 0; i < chunkLen; i++)
             {
@@ -148,18 +162,7 @@ public static class SysExFrame
                 _reassembleBuf[offset + i] = (byte)(hi << 4 | lo);
             }
 
-            if (offset == 0)
-            {
-                _receivedLen = 0;
-                _totalLen = totalLen;
-                _hasFrame = true;
-            }
-            else if (!_hasFrame || totalLen != _totalLen)
-            {
-                ResetReassembly();
-                return;
-            }
-            _receivedLen = Math.Max(_receivedLen, offset + chunkLen);
+            _receivedLen = offset + chunkLen;
 
             if (_receivedLen >= _totalLen && _totalLen >= HeaderSize)
             {

@@ -125,4 +125,29 @@ public sealed class PipeConnectionTests
         client.Dispose();
         Assert.AreEqual(1, disconnected);
     }
+
+    [TestMethod]
+    public async Task UnserializableMessageFailsAloneAndKeepsConnectionOpen()
+    {
+        string name = "soniccube-pipe-test-" + Guid.NewGuid().ToString("N");
+        using var serverStream = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        using var clientStream = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var accept = serverStream.WaitForConnectionAsync();
+        await clientStream.ConnectAsync(3000);
+        await accept;
+        using var server = new PipeConnection(serverStream);
+        using var client = new PipeConnection(clientStream);
+        var received = new TaskCompletionSource<IpcMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.MessageReceived += msg => received.TrySetResult(msg);
+        server.StartReadLoop();
+        client.StartReadLoop();
+
+        server.Post(new IpcMessage { Type = IpcMessageType.MeterUpdate, Meters = [float.NaN] });
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await server.SendAsync(new IpcMessage { Type = "bad", FloatValue = float.NegativeInfinity }).WaitAsync(TimeSpan.FromSeconds(3)));
+        await server.SendAsync(new IpcMessage { Type = "good" }).WaitAsync(TimeSpan.FromSeconds(3));
+
+        Assert.AreEqual("good", (await received.Task.WaitAsync(TimeSpan.FromSeconds(3))).Type);
+        Assert.IsTrue(server.IsConnected);
+    }
 }

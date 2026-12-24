@@ -144,7 +144,7 @@ public sealed class WorkModeManager
         });
     }
 
-    /// <summary>快速连接模式:断线后低频重扫(2s),发现设备即重连;连续失败时退避(最长 30s)。</summary>
+    /// <summary>Fast-connection mode: rescan every 2s after a disconnect and reconnect when the device is found, backing off up to 30s on repeated failures.</summary>
     private async Task MonitorLoopAsync(CancellationToken ct)
     {
         var backoff = new ReconnectBackoff();
@@ -167,7 +167,7 @@ public sealed class WorkModeManager
                 // 检查端口是否还在(端口消失 = 设备掉线);若掉线则重连。
                 bool devicePresent = Shared.Midi.MidiDevice.EnumerateInputs().Count > 0
                                   && Shared.Midi.MidiDevice.EnumerateOutputs().Count > 0;
-                if (!devicePresent) backoff.Reset(); // 拔出后重新插入应立即重连
+                if (!devicePresent) backoff.Reset(); // A replugged device should be tried immediately.
                 else if (_coordinator.State == ConnectionState.Disconnected && backoff.CanAttempt(Environment.TickCount64))
                 {
                     Logging.Logger.Info("Device", "快速连接模式:检测到设备,尝试重连");

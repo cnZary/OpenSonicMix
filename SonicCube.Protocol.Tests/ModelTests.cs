@@ -143,4 +143,33 @@ public sealed class ModelTests
         Assert.AreEqual(10, m.Length);
         Assert.AreEqual(-54f, m[9]);
     }
+
+    [TestMethod]
+    public void Global_ParseMeters_ReplacesNonFiniteValues()
+    {
+        var data = new byte[40];
+        BitConverter.GetBytes(float.NaN).CopyTo(data, 0);
+        BitConverter.GetBytes(float.NegativeInfinity).CopyTo(data, 4);
+        BitConverter.GetBytes(float.PositiveInfinity).CopyTo(data, 8);
+        BitConverter.GetBytes(-12f).CopyTo(data, 12);
+        CollectionAssert.AreEqual(new[] { -100f, -100f, 0f, -12f }, GlobalState.ParseMeters(data)[..4]);
+    }
+
+    [TestMethod]
+    [DataRow(float.NaN)]
+    [DataRow(float.NegativeInfinity)]
+    [DataRow(float.PositiveInfinity)]
+    public void Preset_ApplyIndividual_NonFiniteKeepsLastValue(float invalid)
+    {
+        var s = new PresetState();
+        foreach (float v in new[] { 0.5f, invalid })
+        {
+            s.ApplyIndividual(CommandAddress.VolumePot, 0, Payload.Float32(v));
+            s.ApplyIndividual(CommandAddress.Phase, 0, Payload.Float32(v));
+            s.ApplyIndividual(CommandAddress.Send, 0, Payload.Float32(v));
+            s.ApplyIndividual(CommandAddress.FxParameter, 0, Payload.FxParameter(1, 2, v));
+        }
+        CollectionAssert.AreEqual(new[] { 0.5f, 0.5f, 0.5f, 0.5f },
+            new[] { s.VolPot[0], s.Phase[0], s.Send[0], s.GetFxPara(1, 2) });
+    }
 }

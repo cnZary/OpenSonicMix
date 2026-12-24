@@ -81,7 +81,7 @@ public sealed class PresetState
                     int idx = BinaryPrimitives.ReadInt32LittleEndian(data.Slice(4));
                     float v = BinaryPrimitives.ReadSingleLittleEndian(data.Slice(8));
                     int flat = module * ParamsPerModule + idx;
-                    if ((uint)flat < (uint)FxParaVal.Length) FxParaVal[flat] = v;
+                    if ((uint)flat < (uint)FxParaVal.Length) SetIfFinite(ref FxParaVal[flat], v);
                 }
                 break;
             case Commands.CommandAddress.MuteSwitch:
@@ -103,11 +103,11 @@ public sealed class PresetState
                 }
                 break;
             case Commands.CommandAddress.VolumePot:
-                if (InRange(location, 4)) VolPot[location] = PayloadReadFloat(data); break;
+                if (InRange(location, 4)) SetIfFinite(ref VolPot[location], PayloadReadFloat(data)); break;
             case Commands.CommandAddress.Phase:
-                if (InRange(location, 2)) Phase[location] = PayloadReadFloat(data); break;
+                if (InRange(location, 2)) SetIfFinite(ref Phase[location], PayloadReadFloat(data)); break;
             case Commands.CommandAddress.Send:
-                if (InRange(location, 2)) Send[location] = PayloadReadFloat(data); break;
+                if (InRange(location, 2)) SetIfFinite(ref Send[location], PayloadReadFloat(data)); break;
             case Commands.CommandAddress.Loopback:
                 if (InRange(location, 2)) LoopbackSw[location] = PayloadReadInt(data); break;
             case Commands.CommandAddress.DspRecSwitch:
@@ -133,6 +133,12 @@ public sealed class PresetState
         if ((uint)module >= (uint)ModuleCount) return;
         if (enabled) FxModuleEn |= 1 << module;
         else FxModuleEn &= ~(1 << module);
+    }
+
+    // Keep the last valid value when the device reports NaN or infinity.
+    private static void SetIfFinite(ref float target, float value)
+    {
+        if (float.IsFinite(value)) target = value;
     }
 
     private static bool InRange(int i, int n) => (uint)i < (uint)n;

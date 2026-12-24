@@ -14,9 +14,14 @@ public static class IpcFraming
     private static readonly byte[] Newline = "\n"u8.ToArray();
 
     /// <summary>异步写一行 JSON(调用方需自行串行化写入)。</summary>
-    public static async Task WriteAsync(PipeStream stream, IpcMessage msg, CancellationToken ct)
+    public static Task WriteAsync(PipeStream stream, IpcMessage msg, CancellationToken ct) =>
+        WriteAsync(stream, Serialize(msg), ct);
+
+    internal static byte[] Serialize(IpcMessage msg) =>
+        JsonSerializer.SerializeToUtf8Bytes(msg, IpcJsonContext.Default.IpcMessage);
+
+    internal static async Task WriteAsync(PipeStream stream, byte[] bytes, CancellationToken ct)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(msg, IpcJsonContext.Default.IpcMessage);
         await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
         await stream.WriteAsync(Newline, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
@@ -149,9 +154,17 @@ public sealed class PipeConnection : IDisposable
                     if (msg == null) continue;
                 }
                 if (token.IsCancellationRequested) { tcs?.TrySetCanceled(token); continue; }
+                byte[] bytes;
+                try { bytes = IpcFraming.Serialize(msg); }
+                catch (Exception ex)
+                {
+                    // Nothing was written, so the stream is still in sync: fail only this message.
+                    tcs?.TrySetException(ex);
+                    continue;
+                }
                 try
                 {
-                    await IpcFraming.WriteAsync(_stream, msg, ct).ConfigureAwait(false);
+                    await IpcFraming.WriteAsync(_stream, bytes, ct).ConfigureAwait(false);
                     tcs?.TrySetResult();
                 }
                 catch (Exception ex)

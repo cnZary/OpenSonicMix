@@ -114,4 +114,28 @@ public sealed class FrameTests
         Assert.AreEqual(3, CommandAddress.LocationOf(full));
         Assert.AreEqual(CommandAddress.MuteSwitch, CommandAddress.TypeOf(full));
     }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(2)]
+    public void Parser_LostChunk_DropsMessageAndRecovers(int lost)
+    {
+        var stale = SysExFrame.Encode(0x10, FrameFlag.Set, Enumerable.Repeat((byte)0x11, 468).ToArray());
+        var data = Enumerable.Repeat((byte)0x22, 468).ToArray();
+        var frames = SysExFrame.Encode(0x10, FrameFlag.Set, data);
+        Assert.HasCount(3, frames);
+        var parser = new SysExFrame.Parser();
+        var done = new List<(uint, byte[])>();
+        foreach (var f in stale) parser.Feed(f, done);
+        done.Clear();
+
+        for (int i = 0; i < frames.Length; i++)
+            if (i != lost) parser.Feed(frames[i], done);
+        Assert.IsEmpty(done);
+
+        foreach (var f in frames) parser.Feed(f, done);
+        Assert.HasCount(1, done);
+        CollectionAssert.AreEqual(data, done[0].Item2);
+    }
 }

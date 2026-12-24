@@ -1,8 +1,9 @@
 namespace SonicCube.Tray.Device;
 
 /// <summary>
-/// 自动重连退避:设备在线但打不开(如端口被其他程序占用)时,连续失败的等待按 2→4→8→16→30 秒递增。
-/// 时间由调用方传入(单调毫秒),仅供监控循环单线程使用。
+/// Backoff for automatic reconnects when the device is present but cannot be opened (for example,
+/// another program holds the port). Consecutive failures wait 2, 4, 8, 16, then 30 seconds.
+/// Callers pass monotonic milliseconds. Not thread-safe; used only by the monitor loop.
 /// </summary>
 internal sealed class ReconnectBackoff
 {
@@ -14,7 +15,7 @@ internal sealed class ReconnectBackoff
 
     public bool CanAttempt(long nowMs) => _delayMs == 0 || nowMs >= _nextAttemptAt;
 
-    /// <summary>记录一次失败,返回距下次允许尝试的毫秒数。</summary>
+    /// <summary>Records a failure and returns the milliseconds until the next allowed attempt.</summary>
     public long RecordFailure(long nowMs)
     {
         _delayMs = _delayMs == 0 ? InitialDelayMs : Math.Min(_delayMs * 2, MaxDelayMs);
@@ -22,6 +23,6 @@ internal sealed class ReconnectBackoff
         return _delayMs;
     }
 
-    /// <summary>已连接或设备已拔出:下次发现设备时立即尝试。</summary>
+    /// <summary>Call when connected or unplugged, so the next detection is tried immediately.</summary>
     public void Reset() => _delayMs = 0;
 }
