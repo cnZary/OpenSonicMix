@@ -228,6 +228,7 @@ public sealed partial class SimulationTests
         {
             var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.InitializeComponent();
+            DetachRealStartup(app);
         }
         var window = new MainWindow(null, true);
         StopSimulationTimer(window);
@@ -253,9 +254,18 @@ public sealed partial class SimulationTests
             AssertInteractionRecovery();
             AssertAutoLanguageStaysSelected();
             AssertSettingsLoadBeforeEditing();
+            AssertOpenSettingsFollowOutsideChanges();
+            AssertMetersClearOnDisconnect();
+            AssertGlobalEqZeroLine();
         }
         finally { StopSimulationTimer(window); }
     }
+
+    // Pumping the dispatcher would otherwise run App.OnStartup, which activates or connects to the
+    // real Panel and Tray running on this computer.
+    private static void DetachRealStartup(App app) =>
+        app.Startup -= typeof(App).GetMethod("OnStartup", BindingFlags.Instance | BindingFlags.NonPublic,
+            [typeof(object), typeof(StartupEventArgs)])!.CreateDelegate<StartupEventHandler>(app);
 
     private static uint Address(uint type, int location) => CommandAddress.WithLocation(type, location);
 

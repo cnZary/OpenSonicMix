@@ -100,6 +100,8 @@ public sealed partial class SimulationTests
             var frame = new DispatcherFrame();
             _ = Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, () => frame.Continue = false);
             Dispatcher.PushFrame(frame);
+            Assert.IsNull(typeof(App).GetField("_instance", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Application.Current),
+                "Tests must never start the real application.");
             Thread.Sleep(5);
         }
     }

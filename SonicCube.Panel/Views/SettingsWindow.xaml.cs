@@ -18,6 +18,8 @@ public partial class SettingsWindow : Window
     private bool _phantomConsentGrantedThisSession;
     private bool _saving;
     private SettingsDto? _retrySettings;
+    private SettingsDto? _deferredUpdate;
+    private bool _confirmingPhantom;
     internal Func<SettingsDto, Task<IpcMessage?>>? SaveSettings { get; set; }
 
     public event Action<SettingsDto>? SettingsSaved;
@@ -79,6 +81,30 @@ public partial class SettingsWindow : Window
         _loading = false;
     }
 
+    /// <summary>
+    /// Shows a change made outside this window, such as a work mode picked in the tray menu.
+    /// Every save sends all fields, so outdated controls would undo that change.
+    /// </summary>
+    internal void ApplyExternalSettings(SettingsDto settings)
+    {
+        // A running save or an open 48V prompt still needs the controls as they are; apply this afterwards.
+        if (_saving || _confirmingPhantom) { _deferredUpdate = settings; return; }
+        _settings = settings;
+        LoadFrom(settings);
+        if (_retrySettings is null) return;
+        // The failed save was built from values that are now outdated, so it must not be resent.
+        _retrySettings = null;
+        RetryBtn.Visibility = Visibility.Collapsed;
+        SaveStatus.Text = "";
+    }
+
+    private SettingsDto? TakeDeferredUpdate()
+    {
+        var update = _deferredUpdate;
+        _deferredUpdate = null;
+        return update;
+    }
+
     private void UpdateReapplyEnabled(bool fast)
     {
         // 低占用模式:置灰不可改,但保留勾选值(不清空 Reapply.IsChecked)。
@@ -100,13 +126,16 @@ public partial class SettingsWindow : Window
         if (_loading) return;
         if (_client is not null && Enable48V.IsChecked == true && !(_settings.PhantomPowerConsent ?? false) && !_phantomConsentGrantedThisSession)
         {
-            if (!ShowPhantomConsent())
-            {
-                _loading = true;
-                Enable48V.IsChecked = false;
-                _loading = false;
-                return;
-            }
+            bool accepted;
+            _confirmingPhantom = true;
+            try { accepted = ShowPhantomConsent(); }
+            finally { _confirmingPhantom = false; }
+            if (TakeDeferredUpdate() is { } update) ApplyExternalSettings(update);
+            // The update may have reloaded the checkbox, so set it from the user's answer.
+            _loading = true;
+            Enable48V.IsChecked = accepted;
+            _loading = false;
+            if (!accepted) return;
             _phantomConsentGrantedThisSession = true;
         }
         await SaveAsync();
@@ -199,23 +228,28 @@ public partial class SettingsWindow : Window
             catch { resp = null; }
             if (resp?.Success == true)
             {
-                _settings = dto;
+                // A broadcast received during the save is at least as new as the values that were sent.
+                var current = TakeDeferredUpdate() ?? dto;
+                _settings = current;
                 _retrySettings = null;
-                LoadFrom(dto);
-                ApplySavedLanguage(dto);
-                SettingsSaved?.Invoke(dto);
+                LoadFrom(current);
+                ApplySavedLanguage(current);
+                SettingsSaved?.Invoke(current);
                 SaveStatus.Text = Loc.Get("SettingsSaved");
             }
             else
             {
-                _retrySettings = dto;
+                var update = TakeDeferredUpdate();
+                _settings = update ?? _settings;
+                // Resending would undo a change made elsewhere in the meantime, so offer it only without one.
+                _retrySettings = update is null ? dto : null;
                 LoadFrom(_settings);
                 ApplySavedLanguage(_settings);
                 string key = "Err_" + (resp?.ErrorCode ?? "disconnected");
                 string detail = Loc.Get(key);
                 if (detail == key) detail = Loc.Get("Err_error");
                 SaveStatus.Text = Loc.Format("SettingsSaveFailed", detail);
-                RetryBtn.Visibility = Visibility.Visible;
+                RetryBtn.Visibility = _retrySettings is null ? Visibility.Collapsed : Visibility.Visible;
             }
         }
         finally

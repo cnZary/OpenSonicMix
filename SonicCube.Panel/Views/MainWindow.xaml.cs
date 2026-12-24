@@ -21,6 +21,10 @@ public partial class MainWindow : Window
     private SettingsDto _settings = new();
     private bool _settingsLoaded; // false: _settings still holds placeholder defaults
     private bool _openingSettings;
+    private SettingsWindow? _settingsWindow;
+    private static readonly float[] SilentMeters = Enumerable.Repeat(-100f, 10).ToArray();
+    private readonly object _meterSync = new();
+    private bool _metersLive; // guarded by _meterSync
     private DeviceStateDto _state = new();
     private PresetState _preset = new();
     private GlobalState _global = new();
@@ -140,7 +144,11 @@ public partial class MainWindow : Window
         _client!.StateUpdated += st => RunOnUi(() => ApplySnapshot(st));
         _client.MetersUpdated += m => ApplyMeters(m);
         _client.ConnectionChanged += conn => RunOnUi(() => OnDeviceConnectionChanged(conn));
-        _client.SettingsUpdated += s => RunOnUi(() => ApplySettings(s));
+        _client.SettingsUpdated += s => RunOnUi(() =>
+        {
+            ApplySettings(s);
+            _settingsWindow?.ApplyExternalSettings(s);
+        });
         _client.TrayDisconnected += () => RunOnUi(() =>
         {
             // Tray 退出(托盘菜单退出/异常结束)→ Panel 一并退出;无 Tray 时 Panel 无法操作设备。
@@ -278,6 +286,15 @@ public partial class MainWindow : Window
     private void ApplyMeters(float[] m)
     {
         if (m.Length < 10) return;
+        // Runs on the pipe reader thread: a late packet must not refill meters that a disconnect has cleared.
+        lock (_meterSync)
+        {
+            if (_simulate || _metersLive) SetMeters(m);
+        }
+    }
+
+    private void SetMeters(float[] m)
+    {
         Mic1.SetMeter(m[0], m[1]);
         Line2.SetMeter(m[2], m[3]);
         Usb.SetMeter(m[4], m[5]);
@@ -288,6 +305,12 @@ public partial class MainWindow : Window
     private void UpdateStatus(bool connected)
     {
         _state.Connected = connected;
+        lock (_meterSync)
+        {
+            _metersLive = connected;
+            // No more packets will arrive, so the last level would otherwise stay on screen.
+            if (!connected && !_simulate) SetMeters(SilentMeters);
+        }
         if (!connected)
         {
             _synced = false;
@@ -500,7 +523,9 @@ public partial class MainWindow : Window
             ApplySettings(s);
             if (_simulate) BottomBar.SetStatus(Loc.Get("Simulated"));
         };
-        w.ShowDialog();
+        _settingsWindow = w;
+        try { w.ShowDialog(); }
+        finally { _settingsWindow = null; }
     }
 
     private void ApplyLocalization()

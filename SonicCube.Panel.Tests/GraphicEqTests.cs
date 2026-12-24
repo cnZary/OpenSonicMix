@@ -28,6 +28,18 @@ public sealed class GraphicEqTests
     }
 
     [TestMethod]
+    public void FlatCurve_LeavesNoFillAroundZeroGain()
+    {
+        var eq = new GraphicEqControl();
+        for (int i = 0; i < 3; i++) eq.SetPoint(i, 100 * Math.Pow(10, i), 0);
+        Invoke(eq, "EnsureCurveCache", 320.0, 180.0);
+        Assert.IsLessThanOrEqualTo(1.0, Field<StreamGeometry>(eq, "_fillGeometry").Bounds.Height);
+        eq.SetPoint(1, 1000, 10);
+        Invoke(eq, "EnsureCurveCache", 320.0, 180.0);
+        Assert.IsGreaterThan(20.0, Field<StreamGeometry>(eq, "_fillGeometry").Bounds.Height);
+    }
+
+    [TestMethod]
     [DataRow("capture")]
     [DataRow("disabled")]
     [DataRow("unloaded")]

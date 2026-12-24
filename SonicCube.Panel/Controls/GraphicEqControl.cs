@@ -78,6 +78,9 @@ public sealed class GraphicEqControl : FrameworkElement
     private double PointX(int i) => ValueMapping.EqFreqToNorm(_freq[i]) * ActualWidth;
     private double PointY(int i) => ValueMapping.EqGainToNorm(_gain[i]) * ActualHeight;
 
+    // The gain scale covers only the top 71% of the control, so 0 dB is not at half height.
+    private static double ZeroGainY(double height) => Math.Round(ValueMapping.EqGainToNorm(0) * height) + 0.5;
+
     // ── 画刷/画笔缓存 ──
     private Brush? _bgBrush, _axisTextBrush, _badgeBgBrush, _textBrush;
     private LinearGradientBrush? _curveAreaFill;
@@ -261,7 +264,7 @@ public sealed class GraphicEqControl : FrameworkElement
         _cachedH = h;
         _cachedDpi = dpi;
 
-        double midY = Math.Round(h / 2) + 0.5;
+        double zeroY = ZeroGainY(h);
         var backdrop = new DrawingGroup();
         using (var dc = backdrop.Open())
         {
@@ -272,7 +275,7 @@ public sealed class GraphicEqControl : FrameworkElement
                 double gy = Math.Round(ValueMapping.EqGainToNorm(g) * h) + 0.5;
                 dc.DrawLine(_gridPen, new Point(0, gy), new Point(w, gy));
             }
-            dc.DrawLine(_zeroPen, new Point(0, midY), new Point(w, midY));
+            dc.DrawLine(_zeroPen, new Point(0, zeroY), new Point(w, zeroY));
 
             foreach (var (f, lbl) in GridFreqs)
             {
@@ -297,7 +300,7 @@ public sealed class GraphicEqControl : FrameworkElement
     private void EnsureCurveCache(double w, double h)
     {
         if (!_curveDirty && _curveW == w && _curveH == h) return;
-        double midY = Math.Round(h / 2) + 0.5;
+        double zeroY = ZeroGainY(h);
 
         // 2. 响应曲线与半透明包络填充
         var strokeGeo = new StreamGeometry();
@@ -306,7 +309,7 @@ public sealed class GraphicEqControl : FrameworkElement
         using (var fCtx = fillGeo.Open())
         {
             int steps = Math.Max(16, (int)(w / 2.5));
-            fCtx.BeginFigure(new Point(0, midY), true, true);
+            fCtx.BeginFigure(new Point(0, zeroY), true, true);
             for (int s = 0; s <= steps; s++)
             {
                 double x = w * s / steps;
@@ -323,7 +326,7 @@ public sealed class GraphicEqControl : FrameworkElement
                 else sCtx.LineTo(pt, true, true);
                 fCtx.LineTo(pt, true, true);
             }
-            fCtx.LineTo(new Point(w, midY), true, true);
+            fCtx.LineTo(new Point(w, zeroY), true, true);
         }
         strokeGeo.Freeze();
         fillGeo.Freeze();
