@@ -322,6 +322,10 @@ public partial class EffectSectionView : UserControl
         _graphEq?.FailFxWrite(module, param, expected);
     }
 
+    public void CompleteFxWrite(int module, int param) => _graphEq?.CompleteFxWrite(module, param);
+
+    public void ResetSynchronization() => _graphEq?.ResetSynchronization();
+
     private static void SyncFxParams(AlgorithmEditorView? panel, int module, PresetState p)
     {
         if (panel == null) return;

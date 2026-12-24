@@ -19,6 +19,15 @@ public sealed class SettingsStore
     private AppSettings _current = new();
     public AppSettings Current => Volatile.Read(ref _current);
 
+    // True while the file on disk holds settings that were neither loaded nor backed up.
+    private bool _diskUnread;
+
+    /// <summary>
+    /// Why the saved settings could not be used, or null if they were. Loading happens before the
+    /// logger starts, so the caller has to report it.
+    /// </summary>
+    public string? LoadWarning { get; private set; }
+
     public SettingsStore(string? settingsPath = null) => _settingsPath = settingsPath ?? SettingsPath;
 
     /// <summary>配置变更事件(保存后触发)。</summary>
@@ -26,20 +35,41 @@ public sealed class SettingsStore
 
     public AppSettings Load()
     {
-        try
+        lock (_sync)
         {
-            if (File.Exists(_settingsPath))
+            LoadWarning = null;
+            _diskUnread = File.Exists(_settingsPath);
+            if (!_diskUnread) return Current;
+            try
             {
                 var json = File.ReadAllText(_settingsPath);
-                var s = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.AppSettings);
-                if (s != null) Volatile.Write(ref _current, s);
+                var s = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.AppSettings)
+                    ?? throw new JsonException("内容为 null");
+                Volatile.Write(ref _current, s);
+                _diskUnread = false;
+            }
+            catch (Exception ex)
+            {
+                LoadWarning = $"读取配置失败,使用默认值: {ex.Message}";
+                try { LoadWarning += $" 原文件已备份为 {BackUpUnreadFile()}"; }
+                catch (Exception backupError) { LoadWarning += $" 备份失败,保存前将重试: {backupError.Message}"; }
             }
         }
-        catch (Exception ex)
-        {
-            Logging.Logger.Warn("Settings", $"读取配置失败,使用默认值: {ex.Message}");
-        }
         return Current;
+    }
+
+    /// <summary>
+    /// Copies the unusable file aside. The name comes from its modification time, so restarting with
+    /// the same damaged file does not pile up copies.
+    /// </summary>
+    private string BackUpUnreadFile()
+    {
+        string stamp = File.GetLastWriteTime(_settingsPath)
+            .ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        string backup = Path.ChangeExtension(_settingsPath, $".damaged-{stamp}.json");
+        File.Copy(_settingsPath, backup, overwrite: true);
+        _diskUnread = false;
+        return Path.GetFileName(backup);
     }
 
     public void Save() => TryApplyUpdate(_ => { }, out _);
@@ -56,6 +86,8 @@ public sealed class SettingsStore
             string? temporaryPath = null;
             try
             {
+                // Never replace settings that could not be read until a copy of them exists.
+                if (_diskUnread && File.Exists(_settingsPath)) BackUpUnreadFile();
                 next = JsonSerializer.Deserialize(JsonSerializer.Serialize(Current, SettingsJsonContext.Default.AppSettings),
                     SettingsJsonContext.Default.AppSettings)!;
                 mutate(next);

@@ -35,6 +35,7 @@ internal static class Program
             settings.Current.Logging.MaxFileSizeMB * 1024L * 1024L,
             settings.Current.Logging.MaxFiles);
         Logger.Info("Tray", "=== SonicCube.Tray 启动 ===");
+        if (settings.LoadWarning is { } loadWarning) Logger.Warn("Settings", loadWarning);
 
         try
         {

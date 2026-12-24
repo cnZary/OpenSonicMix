@@ -87,4 +87,63 @@ public sealed class SettingsStoreTests
         Assert.AreEqual("en", new SettingsStore(path).Load().Language);
         Assert.AreEqual(1, notifications);
     }
+
+    [TestMethod]
+    [DataRow("""{"language":"zh-CN","startWithWindows":true,}""")]
+    [DataRow("""{"language":"zh-CN","startup":{"enable48V":tr""")]
+    [DataRow("null")]
+    [DataRow("")]
+    public void DamagedFile_IsBackedUpBeforeDefaultsReplaceIt(string damaged)
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        File.WriteAllText(path, damaged);
+        var store = new SettingsStore(path);
+        Assert.AreEqual("auto", store.Load().Language);
+        string backup = Directory.GetFiles(_directory, "settings.damaged-*.json").Single();
+        Assert.AreEqual(damaged, File.ReadAllText(backup));
+        StringAssert.Contains(store.LoadWarning, Path.GetFileName(backup));
+
+        // Restarting with the same damaged file must not pile up copies.
+        new SettingsStore(path).Load();
+        Assert.HasCount(1, Directory.GetFiles(_directory, "settings.damaged-*.json"));
+
+        Assert.IsTrue(store.TryApplyUpdate(s => s.Panel.AlwaysOnTop = true, out var error), error);
+        Assert.AreEqual(damaged, File.ReadAllText(backup));
+        var reopened = new SettingsStore(path);
+        Assert.IsTrue(reopened.Load().Panel.AlwaysOnTop);
+        Assert.IsNull(reopened.LoadWarning);
+    }
+
+    [TestMethod]
+    public void UnreadableFile_IsNotOverwrittenUntilItCanBeBackedUp()
+    {
+        const string original = """{"language":"zh-CN"}""";
+        var path = Path.Combine(_directory, "settings.json");
+        File.WriteAllText(path, original);
+        var store = new SettingsStore(path);
+        // Delete sharing lets the file be replaced while it cannot be read.
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            Assert.AreEqual("auto", store.Load().Language);
+            Assert.IsNotNull(store.LoadWarning);
+            Assert.IsFalse(store.TryApplyUpdate(s => s.Panel.AlwaysOnTop = true, out _));
+            Assert.IsFalse(store.Current.Panel.AlwaysOnTop);
+        }
+        Assert.AreEqual(original, File.ReadAllText(path));
+        Assert.IsTrue(store.TryApplyUpdate(s => s.Panel.AlwaysOnTop = true, out var error), error);
+        Assert.AreEqual(original, File.ReadAllText(Directory.GetFiles(_directory, "settings.damaged-*.json").Single()));
+    }
+
+    [TestMethod]
+    public void MissingOrValidFile_ReportsNothingAndCreatesNoBackup()
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        var store = new SettingsStore(path);
+        store.Load();
+        Assert.IsNull(store.LoadWarning);
+        store.Save();
+        store.Load();
+        Assert.IsNull(store.LoadWarning);
+        Assert.HasCount(1, Directory.GetFiles(_directory));
+    }
 }

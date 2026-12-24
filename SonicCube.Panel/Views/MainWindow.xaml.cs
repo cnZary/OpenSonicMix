@@ -317,6 +317,7 @@ public partial class MainWindow : Window
             _floatRequests.Clear();
             _fxRequests.Clear();
             ResetVolumeSynchronization();
+            Fx.ResetSynchronization();
         }
         UpdateUiEnabled();
         BottomBar.SetStatus(Loc.Get(_simulate ? "Simulated" : !connected ? "DeviceDisconnected" : _synced ? "DeviceConnected" : "Syncing"));
@@ -430,7 +431,11 @@ public partial class MainWindow : Window
             () => _fxRequests.TryGetValue(key, out var current) && current == generation);
         if (_closing || !_fxRequests.TryGetValue(key, out var latest) || latest != generation) return;
         _fxRequests.Remove(key);
-        if (response?.Success == true || response?.ErrorCode == "superseded") return;
+        if (response?.Success == true || response?.ErrorCode == "superseded")
+        {
+            Fx.CompleteFxWrite(module, parameter);
+            return;
+        }
         Fx.FailFxWrite(module, parameter, value);
         Rvb.FailFxWrite(module, parameter, value);
     }

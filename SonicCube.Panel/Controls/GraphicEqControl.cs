@@ -33,6 +33,16 @@ public sealed class GraphicEqControl : FrameworkElement
     private readonly double[] _synchronizedFreq = { 100, 1000, 5000 };
     private readonly double[] _synchronizedGain = { 0, 0, 0 };
     private double _q = 0.7;
+    private double _synchronizedQ = 0.7;
+
+    // Protocol parameter numbers, by point.
+    private static readonly int[] FreqParameters = [0, 2, 5];
+    private static readonly int[] GainParameters = [1, 4, 6];
+    private const int QParameter = 3;
+
+    // Values that were sent but not answered yet, by parameter. A point is written as two separate
+    // parameters, so snapshots taken in between still carry the old value of the second one.
+    private readonly double?[] _pending = new double?[7];
     private int _dragIndex = -1;
     private int _hoverIndex = -1;
 
@@ -42,7 +52,20 @@ public sealed class GraphicEqControl : FrameworkElement
         gain = Math.Clamp(gain, -20, 20);
         _synchronizedFreq[i] = freq;
         _synchronizedGain[i] = gain;
+        ShowPoint(i);
+    }
+
+    public void SetQ(double q)
+    {
+        _synchronizedQ = Math.Clamp(q, 0.1, 10);
+        ShowQ();
+    }
+
+    private void ShowPoint(int i)
+    {
         if (_dragIndex == i) return;
+        double freq = _pending[FreqParameters[i]] ?? _synchronizedFreq[i];
+        double gain = _pending[GainParameters[i]] ?? _synchronizedGain[i];
         if (_freq[i] == freq && _gain[i] == gain) return;
         _freq[i] = freq;
         _gain[i] = gain;
@@ -50,13 +73,39 @@ public sealed class GraphicEqControl : FrameworkElement
         InvalidateVisual();
     }
 
-    public void SetQ(double q)
+    private void ShowQ()
     {
-        q = Math.Clamp(q, 0.1, 10);
+        double q = _pending[QParameter] ?? _synchronizedQ;
         if (_q == q) return;
         _q = q;
         _curveDirty = true;
         InvalidateVisual();
+    }
+
+    /// <summary>The latest write of this parameter was answered, so show the device's value whether it succeeded or not.</summary>
+    public void CompletePendingWrite(int parameter)
+    {
+        _pending[parameter] = null;
+        ShowAll();
+    }
+
+    /// <summary>Writes lost with the connection are never answered, so stop waiting for them.</summary>
+    public void ResetSynchronization()
+    {
+        Array.Clear(_pending);
+        ShowAll();
+    }
+
+    private void ShowAll()
+    {
+        for (int i = 0; i < 3; i++) ShowPoint(i);
+        ShowQ();
+    }
+
+    // The local preview applies writes immediately and never answers them.
+    private void MarkPending(int parameter, double value)
+    {
+        if (!StateSynchronization.IsLocal(this)) _pending[parameter] = value;
     }
 
     private void CancelDrag()
@@ -64,7 +113,7 @@ public sealed class GraphicEqControl : FrameworkElement
         int i = _dragIndex;
         _dragIndex = _hoverIndex = -1;
         if (IsMouseCaptured) ReleaseMouseCapture();
-        if (i >= 0) SetPoint(i, _synchronizedFreq[i], _synchronizedGain[i]);
+        if (i >= 0) ShowPoint(i);
         Cursor = Cursors.Cross;
         InvalidateVisual();
     }
@@ -220,27 +269,19 @@ public sealed class GraphicEqControl : FrameworkElement
         _q = nq;
         _curveDirty = true;
         InvalidateVisual();
-        ParameterCommitted?.Invoke(3, (float)nq);
+        MarkPending(QParameter, nq);
+        ParameterCommitted?.Invoke(QParameter, (float)nq);
         e.Handled = true;
     }
 
     private void Commit(int i)
     {
-        switch (i)
-        {
-            case 0:
-                ParameterCommitted?.Invoke(0, (float)_freq[0]);
-                ParameterCommitted?.Invoke(1, (float)_gain[0]);
-                break;
-            case 1:
-                ParameterCommitted?.Invoke(2, (float)_freq[1]);
-                ParameterCommitted?.Invoke(4, (float)_gain[1]);
-                break;
-            case 2:
-                ParameterCommitted?.Invoke(5, (float)_freq[2]);
-                ParameterCommitted?.Invoke(6, (float)_gain[2]);
-                break;
-        }
+        // Sending the frequency can refresh the point right away, so read and protect both values first.
+        double freq = _freq[i], gain = _gain[i];
+        MarkPending(FreqParameters[i], freq);
+        MarkPending(GainParameters[i], gain);
+        ParameterCommitted?.Invoke(FreqParameters[i], (float)freq);
+        ParameterCommitted?.Invoke(GainParameters[i], (float)gain);
     }
 
     private static readonly (double Freq, string Label)[] GridFreqs =

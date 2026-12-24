@@ -10,6 +10,8 @@ namespace SonicCube.Panel.Views;
 /// </summary>
 public partial class GlobalEqEditorView : System.Windows.Controls.UserControl
 {
+    private const int VolumeParameter = 7;
+
     public event Action<int, int, float>? FxParamRequested;
 
     public GlobalEqEditorView()
@@ -43,9 +45,17 @@ public partial class GlobalEqEditorView : System.Windows.Controls.UserControl
 
     public void FailFxWrite(int module, int param, float expected)
     {
-        if (module == FxCatalog.ModuleGraphEq && param == 7)
-            Vol.FailPendingWrite(ValueMapping.GlobalEqVolToUi(expected));
+        if (module != FxCatalog.ModuleGraphEq) return;
+        if (param == VolumeParameter) Vol.FailPendingWrite(ValueMapping.GlobalEqVolToUi(expected));
+        else Eq.CompletePendingWrite(param);
     }
+
+    public void CompleteFxWrite(int module, int param)
+    {
+        if (module == FxCatalog.ModuleGraphEq && param != VolumeParameter) Eq.CompletePendingWrite(param);
+    }
+
+    public void ResetSynchronization() => Eq.ResetSynchronization();
 
     private void ApplyLocalization()
     {

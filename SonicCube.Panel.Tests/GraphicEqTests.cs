@@ -58,4 +58,91 @@ public sealed class GraphicEqTests
         Assert.AreEqual(-3, Field<double[]>(eq, "_gain")[1]);
         Assert.AreEqual(0, writes);
     }
+
+    [TestMethod]
+    [DataRow(0, 0, 1)]
+    [DataRow(1, 2, 4)]
+    [DataRow(2, 5, 6)]
+    public void CommittedPoint_IgnoresSnapshotsUntilEachValueIsAnswered(int point, int freqParameter, int gainParameter)
+    {
+        var eq = new GraphicEqControl();
+        var sent = new List<(int, float)>();
+        eq.ParameterCommitted += (parameter, value) => sent.Add((parameter, value));
+        eq.SetPoint(point, 1000, 0);
+        MovePoint(eq, point, 2000, 6);
+        CollectionAssert.AreEqual(new[] { (freqParameter, 2000f), (gainParameter, 6f) }, sent);
+
+        eq.SetPoint(point, 1000, 0);
+        AssertPoint(eq, point, 2000, 6);
+        eq.SetPoint(point, 2000, 0); // read back after the frequency write, before the gain write
+        eq.CompletePendingWrite(freqParameter);
+        AssertPoint(eq, point, 2000, 6);
+        eq.SetPoint(point, 2000, 5.9); // the device's own rounding wins once the write is answered
+        eq.CompletePendingWrite(gainParameter);
+        AssertPoint(eq, point, 2000, 5.9);
+        eq.SetPoint(point, 500, -3);
+        AssertPoint(eq, point, 500, -3);
+    }
+
+    [TestMethod]
+    public void FailedOrLostWrite_RestoresTheLastDeviceValue()
+    {
+        var eq = new GraphicEqControl();
+        eq.SetPoint(1, 1000, 0);
+        MovePoint(eq, 1, 2000, 6);
+        eq.CompletePendingWrite(2);
+        AssertPoint(eq, 1, 1000, 6); // only the failed value goes back
+        Wheel(eq);
+        eq.ResetSynchronization();
+        AssertPoint(eq, 1, 1000, 0);
+        Assert.AreEqual(0.7, Field<double>(eq, "_q"));
+    }
+
+    [TestMethod]
+    public void LateAnswer_DoesNotMoveThePointBeingDragged()
+    {
+        var eq = new GraphicEqControl();
+        MovePoint(eq, 1, 2000, 6);
+        SetField(eq, "_dragIndex", 1);
+        Field<double[]>(eq, "_gain")[1] = 9;
+        eq.SetPoint(1, 2000, 6);
+        eq.CompletePendingWrite(2);
+        eq.CompletePendingWrite(4);
+        AssertPoint(eq, 1, 2000, 9);
+        Interrupt(eq, "capture");
+        AssertPoint(eq, 1, 2000, 6);
+    }
+
+    [TestMethod]
+    public void QWheelSteps_AreNotLostToLateSnapshots()
+    {
+        var eq = new GraphicEqControl();
+        var sent = new List<float>();
+        eq.ParameterCommitted += (_, value) => sent.Add(value);
+        eq.SetQ(1);
+        for (int i = 0; i < 4; i++)
+        {
+            Wheel(eq);
+            eq.SetQ(1.05); // the answer to the first step keeps arriving
+        }
+        Assert.AreEqual(1.2f, sent[^1], 1e-4f);
+        Assert.AreEqual(1.2, Field<double>(eq, "_q"), 1e-6);
+        eq.SetQ(1.2);
+        eq.CompletePendingWrite(3);
+        eq.SetQ(2);
+        Assert.AreEqual(2.0, Field<double>(eq, "_q"));
+    }
+
+    private static void MovePoint(GraphicEqControl eq, int point, double freq, double gain)
+    {
+        Field<double[]>(eq, "_freq")[point] = freq;
+        Field<double[]>(eq, "_gain")[point] = gain;
+        Invoke(eq, "Commit", point);
+    }
+
+    private static void AssertPoint(GraphicEqControl eq, int point, double freq, double gain)
+    {
+        Assert.AreEqual(freq, Field<double[]>(eq, "_freq")[point]);
+        Assert.AreEqual(gain, Field<double[]>(eq, "_gain")[point]);
+    }
 }

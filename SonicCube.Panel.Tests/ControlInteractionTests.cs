@@ -311,7 +311,7 @@ public sealed class ControlInteractionTests
 
     private static double ContinuousValue(FrameworkElement control) => (double)control.GetType().GetProperty("Value")!.GetValue(control)!;
 
-    private static void Wheel(FrameworkElement control) => Invoke(control, "OnMouseWheel",
+    internal static void Wheel(FrameworkElement control) => Invoke(control, "OnMouseWheel",
         new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = Mouse.MouseWheelEvent });
 
     internal static void Interrupt(FrameworkElement control, string interruption)

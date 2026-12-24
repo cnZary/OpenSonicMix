@@ -67,6 +67,8 @@ internal sealed class TrayApplication : IDisposable
 
         _hIcon = LoadTrayIcon();
         AddTrayIcon();
+        if (_settings.LoadWarning is not null)
+            ShowBalloon(S(Localization.TrayStrings.Key.SettingsReset), S(Localization.TrayStrings.Key.SettingsResetHint));
 
         // 消息循环
         Win32.MSG msg;

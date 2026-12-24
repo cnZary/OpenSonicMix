@@ -257,6 +257,8 @@ public sealed partial class SimulationTests
             AssertOpenSettingsFollowOutsideChanges();
             AssertMetersClearOnDisconnect();
             AssertGlobalEqZeroLine();
+            AssertSimulatedEqKeepsBothValues(window);
+            AssertEqStaysPutWhileTrayAnswers();
         }
         finally { StopSimulationTimer(window); }
     }

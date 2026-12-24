@@ -124,7 +124,7 @@ publish/
 
 ## 配置与日志
 
-- 配置文件:`%AppData%\SonicCubePanel\settings.json`
+- 配置文件:`%AppData%\SonicCubePanel\settings.json`(无法读取时恢复默认值，原文件备份为同目录下的 `settings.damaged-<修改时间>.json`)
 - 托盘日志:`%AppData%\SonicCubePanel\logs\tray.log`(滚动，10MB × 5 份)
 
 ## 已知限制 / 不在本期范围
