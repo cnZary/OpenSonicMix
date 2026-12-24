@@ -144,9 +144,10 @@ public sealed class WorkModeManager
         });
     }
 
-    /// <summary>快速连接模式:断线后低频重扫(2s),发现设备即重连。</summary>
+    /// <summary>快速连接模式:断线后低频重扫(2s),发现设备即重连;连续失败时退避(最长 30s)。</summary>
     private async Task MonitorLoopAsync(CancellationToken ct)
     {
+        var backoff = new ReconnectBackoff();
         while (!ct.IsCancellationRequested && CurrentMode == WorkMode.FastConnection)
         {
             try { await Task.Delay(2000, ct); } catch { return; }
@@ -160,16 +161,27 @@ public sealed class WorkModeManager
                 await _coordinator.DisconnectAsync("设备端口消失");
             }
 
-            if (!_coordinator.IsConnected && !_coordinator.HasPendingWork)
+            if (_coordinator.IsConnected) backoff.Reset();
+            else if (!_coordinator.HasPendingWork)
             {
                 // 检查端口是否还在(端口消失 = 设备掉线);若掉线则重连。
                 bool devicePresent = Shared.Midi.MidiDevice.EnumerateInputs().Count > 0
                                   && Shared.Midi.MidiDevice.EnumerateOutputs().Count > 0;
-                if (devicePresent && _coordinator.State == ConnectionState.Disconnected)
+                if (!devicePresent) backoff.Reset(); // 拔出后重新插入应立即重连
+                else if (_coordinator.State == ConnectionState.Disconnected && backoff.CanAttempt(Environment.TickCount64))
                 {
                     Logging.Logger.Info("Device", "快速连接模式:检测到设备,尝试重连");
                     var c = await _coordinator.EnsureConnectedAsync(ActionSource.DeviceReconnect, TimeSpan.FromSeconds(10));
-                    if (c.Success) OnReconnected();
+                    if (c.Success)
+                    {
+                        backoff.Reset();
+                        OnReconnected();
+                    }
+                    else
+                    {
+                        long delayMs = backoff.RecordFailure(Environment.TickCount64);
+                        Logging.Logger.Info("Device", $"重连失败,{delayMs / 1000} 秒后重试");
+                    }
                 }
             }
         }
