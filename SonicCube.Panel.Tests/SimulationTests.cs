@@ -251,6 +251,8 @@ public sealed partial class SimulationTests
             AssertLocalSettingsPreview(window);
             AssertFaderReadoutConsistency(window);
             AssertInteractionRecovery();
+            AssertAutoLanguageStaysSelected();
+            AssertSettingsLoadBeforeEditing();
         }
         finally { StopSimulationTimer(window); }
     }

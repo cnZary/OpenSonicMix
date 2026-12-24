@@ -100,4 +100,5 @@
   <data name="Err_disconnected" xml:space="preserve"><value>Connection lost. Please reconnect and retry.</value></data>
   <data name="Err_not_ready" xml:space="preserve"><value>Wait for device synchronization to finish.</value></data>
   <data name="Err_settings_save" xml:space="preserve"><value>Could not save settings to disk.</value></data>
+  <data name="SettingsNotLoaded" xml:space="preserve"><value>Settings could not be read from the tray service. Please try again.</value></data>
 </root>

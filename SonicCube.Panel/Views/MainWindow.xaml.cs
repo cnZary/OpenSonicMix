@@ -19,6 +19,8 @@ public partial class MainWindow : Window
     private readonly bool _simulate;
     private readonly SimulatedDevice? _simulator;
     private SettingsDto _settings = new();
+    private bool _settingsLoaded; // false: _settings still holds placeholder defaults
+    private bool _openingSettings;
     private DeviceStateDto _state = new();
     private PresetState _preset = new();
     private GlobalState _global = new();
@@ -169,9 +171,8 @@ public partial class MainWindow : Window
             }
             await _client.SubscribeAndSyncAsync(_lifetime.Token);
             if (_closing) return;
-            var settings = await _client.GetSettingsAsync(_lifetime.Token);
+            await LoadSettingsAsync();
             if (_closing) return;
-            if (settings != null) ApplySettings(settings);
             if (!_synced) StartRefresh();
         }
         catch (OperationCanceledException) { }
@@ -195,6 +196,9 @@ public partial class MainWindow : Window
                     if (await _client.EnsureConnectedAsync(trayPath, _lifetime.Token))
                         await _client.SubscribeAsync(_lifetime.Token);
                 }
+                // A Tray that started too late for BeginSync still has to supply its settings.
+                await LoadSettingsAsync();
+                if (_closing) return;
                 await _client!.GetStateDirectAsync(_lifetime.Token);
                 if (_synced || _closing) return;
                 await Task.Delay(200, _lifetime.Token);
@@ -209,9 +213,21 @@ public partial class MainWindow : Window
         if (connected && !_synced) StartRefresh();
     }
 
+    /// <summary>Fetches the saved settings once. Returns false while they are still unknown.</summary>
+    private async Task<bool> LoadSettingsAsync()
+    {
+        if (_settingsLoaded) return true;
+        var settings = await _client!.GetSettingsAsync(_lifetime.Token);
+        if (_closing) return false;
+        // A settings broadcast may have arrived while waiting; it is at least as new as this reply.
+        if (settings != null && !_settingsLoaded) ApplySettings(settings);
+        return _settingsLoaded;
+    }
+
     private void ApplySettings(SettingsDto s)
     {
         _settings = s;
+        _settingsLoaded = true;
         Topmost = s.AlwaysOnTop ?? false;
         Loc.Apply(s.Language ?? "auto");
     }
@@ -461,8 +477,23 @@ public partial class MainWindow : Window
 
     // ── 设置 ────────────────────────────────────────────────
 
-    private void OpenSettings()
+    private async void OpenSettings()
     {
+        // The dialog saves every field, so opening it on placeholder defaults would overwrite the saved settings.
+        if (_client != null && !_settingsLoaded)
+        {
+            if (_openingSettings) return;
+            _openingSettings = true;
+            try
+            {
+                if (!await LoadSettingsAsync())
+                {
+                    if (!_closing) BottomBar.SetStatus($"{Loc.Get("Error")}: {Loc.Get("SettingsNotLoaded")}");
+                    return;
+                }
+            }
+            finally { _openingSettings = false; }
+        }
         var w = new SettingsWindow(_client, _settings) { Owner = this };
         w.SettingsSaved += s =>
         {

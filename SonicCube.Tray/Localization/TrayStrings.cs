@@ -42,15 +42,21 @@ public static class TrayStrings
     /// <summary>当前界面语言(zh / en)。</summary>
     public static string Language { get; set; } = DetectSystem();
 
+    /// <summary>
+    /// Asks Windows for the display language. The Tray is built with InvariantGlobalization, which
+    /// makes CultureInfo.CurrentUICulture the invariant culture regardless of the system language.
+    /// </summary>
     public static string DetectSystem()
     {
-        try
-        {
-            var name = System.Globalization.CultureInfo.CurrentUICulture.Name;
-            return name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
-        }
+        try { return FromLanguageId(GetUserDefaultUILanguage()); }
         catch { return "en"; }
     }
+
+    // The low 10 bits hold the primary language; 0x04 (LANG_CHINESE) covers every Chinese variant.
+    internal static string FromLanguageId(ushort languageId) => (languageId & 0x3FF) == 0x04 ? "zh" : "en";
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern ushort GetUserDefaultUILanguage();
 
     /// <summary>根据配置语言解析实际语言("auto" 跟随系统)。</summary>
     public static string Resolve(string configured)

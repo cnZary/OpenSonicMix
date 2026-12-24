@@ -273,6 +273,20 @@ public partial class SettingsWindow : Window
         OpenLog.Content = Loc.Get("Open");
         RetryBtn.Content = Loc.Get("Retry");
         OpenLog.ToolTip = _client is null ? Loc.Get("Simulated") : null;
-        if (Lang.Items.Count > 0) Lang.Items[0] = Loc.Get("LanguageAuto");
+        if (Lang.Items.Count > 0) UpdateAutoLanguageItem();
+    }
+
+    /// <summary>Replacing the selected item clears the ComboBox selection, so restore it without triggering a save.</summary>
+    private void UpdateAutoLanguageItem()
+    {
+        int selected = Lang.SelectedIndex;
+        bool wasLoading = _loading;
+        _loading = true;
+        try
+        {
+            Lang.Items[0] = Loc.Get("LanguageAuto");
+            Lang.SelectedIndex = selected;
+        }
+        finally { _loading = wasLoading; }
     }
 }
