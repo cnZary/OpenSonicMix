@@ -32,6 +32,7 @@ internal sealed class TrayApplication : IDisposable
     private uint _taskbarCreatedMsg;
     private Win32.WndProcDelegate? _wndProc; // 保持委托存活
     private bool _iconAdded;
+    private readonly TrayIconInput _iconInput = new();
 
     private readonly DeviceCoordinator _coordinator;
     private readonly WorkModeManager _modeManager;
@@ -61,9 +62,7 @@ internal sealed class TrayApplication : IDisposable
         };
         Win32.RegisterClassEx(&wc);
 
-        _hwnd = Win32.CreateWindowEx(0, "SonicCubeTrayWnd", "SonicCubeTray",
-            0, 0, 0, 0, 0, Win32.HWND_MESSAGE == -3 ? new IntPtr(-3) : IntPtr.Zero,
-            IntPtr.Zero, hInstance, IntPtr.Zero);
+        _hwnd = Win32.CreateHiddenWindow("SonicCubeTrayWnd", "SonicCubeTray", hInstance);
 
         _hIcon = LoadTrayIcon();
         AddTrayIcon();
@@ -106,7 +105,7 @@ internal sealed class TrayApplication : IDisposable
         {
             _iconAdded = true;
             nid.uVersion = Win32.NOTIFYICON_VERSION_4;
-            Win32.Shell_NotifyIcon(Win32.NIM_SETVERSION, &nid);
+            _iconInput.SendsContextMenu = Win32.Shell_NotifyIcon(Win32.NIM_SETVERSION, &nid);
         }
     }
 
@@ -125,7 +124,8 @@ internal sealed class TrayApplication : IDisposable
             cbSize = NotifyIconDataSize,
             hWnd = _hwnd,
             uID = TrayIconId,
-            uFlags = Win32.NIF_MESSAGE | Win32.NIF_ICON | Win32.NIF_TIP,
+            // Version 4 hides the standard tooltip unless NIF_SHOWTIP asks for it.
+            uFlags = Win32.NIF_MESSAGE | Win32.NIF_ICON | Win32.NIF_TIP | Win32.NIF_SHOWTIP,
             uCallbackMessage = WmTrayCallback,
             hIcon = _hIcon,
         };
@@ -148,7 +148,9 @@ internal sealed class TrayApplication : IDisposable
         if (msg == _taskbarCreatedMsg)
         {
             // Explorer 重启:恢复托盘图标。
-            _iconAdded = false;
+            // Windows also sends this when the display scaling changes. The old icon still exists then, and
+            // adding it again would fail, so remove it first.
+            RemoveTrayIcon();
             AddTrayIcon();
             return IntPtr.Zero;
         }
@@ -184,14 +186,14 @@ internal sealed class TrayApplication : IDisposable
     private void HandleTrayCallback(IntPtr lParam)
     {
         uint mouseMsg = (uint)(lParam.ToInt64() & 0xFFFF);
-        switch (mouseMsg)
+        uint doubleClickTime = Win32.GetDoubleClickTime();
+        switch (_iconInput.Read(mouseMsg, Environment.TickCount64, doubleClickTime))
         {
-            case Win32.WM_LBUTTONUP:
-            case Win32.WM_LBUTTONDBLCLK:
+            case TrayIconAction.OpenPanel:
                 OpenPanel();
+                _iconInput.IgnoreClicks(Environment.TickCount64, doubleClickTime);
                 break;
-            case Win32.WM_RBUTTONUP:
-            case Win32.WM_CONTEXTMENU:
+            case TrayIconAction.ShowMenu:
                 ShowContextMenu();
                 break;
         }
@@ -290,7 +292,7 @@ internal sealed class TrayApplication : IDisposable
     private unsafe void ShowBalloon(string title, string body)
     {
         var nid = BuildNotifyIcon();
-        nid.uFlags = Win32.NIF_INFO;
+        nid.uFlags = Win32.NIF_INFO | Win32.NIF_SHOWTIP;
         Win32.NOTIFYICONDATAW* p = (Win32.NOTIFYICONDATAW*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref nid);
         int tn = Math.Min(title.Length, 63);
         for (int i = 0; i < tn; i++) p->szInfoTitle[i] = title[i];
@@ -334,13 +336,13 @@ internal sealed class TrayApplication : IDisposable
             case Win32.PBT_APMSUSPEND:
                 Logging.Logger.Info("Tray", "系统休眠");
                 // 休眠:MIDI 句柄将失效,但不在此处做重活;唤醒时重评估。
+                _modeManager.NotifySystemSuspending();
                 break;
+            // PBT_APMRESUMESUSPEND can follow for the same wake-up and must not disconnect a second time.
             case Win32.PBT_APMRESUMEAUTOMATIC:
-            case Win32.PBT_APMRESUMESUSPEND:
                 Logging.Logger.Info("Tray", "系统唤醒,重新评估设备连接");
                 // 不能仅因唤醒就重开 48V;交给快速模式的重连状态机按可信离线→在线处理。
-                if (_modeManager.CurrentMode == WorkMode.FastConnection)
-                    _ = Task.Run(async () => await _coordinator.DisconnectAsync("系统唤醒后重评估"));
+                _modeManager.NotifySystemResumed();
                 break;
         }
     }

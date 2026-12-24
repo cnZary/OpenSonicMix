@@ -1,3 +1,4 @@
+using System.Reflection;
 using SonicCube.Protocol.Commands;
 using SonicCube.Protocol.Frames;
 using SonicCube.Protocol.Models;
@@ -132,6 +133,60 @@ public sealed class DeviceWriteTests
         }
     }
 
+    [TestMethod]
+    [DataRow(0, 0, true)]
+    [DataRow(1, 1, true)]
+    [DataRow(0, 0, false)]
+    [DataRow(1, 1, false)]
+    public async Task Waking_RestoresOnlyTheSwitchesThatWereOn(int beforeSleep, int expected, bool sleepAnnounced)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "soniccube-test-" + Guid.NewGuid().ToString("N"));
+        using var device = new EmulatedDevice();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
+        settings.ApplyUpdate(s =>
+        {
+            s.Mode = WorkMode.FastConnection;
+            s.Startup.EnableEFX = s.Startup.Enable48V = s.Startup.PhantomPowerConsent = s.Startup.ReapplyOnReconnect = true;
+        });
+        var manager = new WorkModeManager(coordinator, settings);
+        // The manager is not started: its monitor loop needs a real MIDI port, so this does what the loop would.
+        async Task ReconnectAsync()
+        {
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.DeviceReconnect).WaitAsync(Limit)).Success);
+            typeof(WorkModeManager).GetMethod("OnReconnected", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, null);
+            // The automatic actions queue one write after the other, so wait until they have settled.
+            for (int quiet = 0; quiet < 6; quiet = coordinator.HasPendingWork ? 0 : quiet + 1) await Task.Delay(50);
+        }
+        try
+        {
+            device.Efx = device.Phantom48V = beforeSleep;
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            if (sleepAnnounced) manager.NotifySystemSuspending();
+            manager.NotifySystemResumed();
+            await coordinator.EnqueueAndWaitAsync(_ => Task.FromResult(CommandResult.Ok())).WaitAsync(Limit);
+            Assert.IsFalse(coordinator.IsConnected, "Handles from before sleep must not be reused.");
+
+            device.Efx = device.Phantom48V = 0; // The device lost power while the computer slept.
+            await ReconnectAsync();
+            Assert.AreEqual(expected, device.Phantom48V, "48V");
+            Assert.AreEqual(expected, device.Efx, "EFX");
+
+            // Plugging the device in again later is an ordinary reconnect.
+            device.Efx = device.Phantom48V = 0;
+            await coordinator.DisconnectAsync("unplugged").WaitAsync(Limit);
+            await ReconnectAsync();
+            Assert.AreEqual(1, device.Phantom48V, "48V after replugging");
+            Assert.AreEqual(1, device.Efx, "EFX after replugging");
+        }
+        finally
+        {
+            manager.Shutdown();
+            coordinator.Shutdown();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
     private sealed class EmulatedDevice : IDisposable
     {
@@ -145,7 +200,8 @@ public sealed class DeviceWriteTests
         public int IgnoredWrites;
         public bool DropWriteReplies;
         public int WriteCount;
-        public int Efx => Volatile.Read(ref _global[2]);
+        public int Efx { get => Volatile.Read(ref _global[2]); set => Volatile.Write(ref _global[2], (byte)value); }
+        public int Phantom48V { get => Volatile.Read(ref _global[1]); set => Volatile.Write(ref _global[1], (byte)value); }
         public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
 
         public DeviceSession OpenSession()
@@ -204,7 +260,10 @@ public sealed class DeviceWriteTests
                     if (applied) _preset[MonoOffset] = data[0];
                     break;
                 case CommandAddress.Efx:
-                    if (applied) Volatile.Write(ref _global[2], data[0]);
+                    if (applied) Efx = data[0];
+                    break;
+                case CommandAddress.Phantom48V:
+                    if (applied) Phantom48V = data[0];
                     break;
             }
             return DropWriteReplies ? null : data;

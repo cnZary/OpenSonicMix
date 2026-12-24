@@ -5,6 +5,7 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -26,6 +27,8 @@
     <Compile Include="..\SonicCube.Tray\Device\DeviceCoordinator.cs" Link="Tray\DeviceCoordinator.cs" />
     <Compile Include="..\SonicCube.Tray\Device\ReconnectBackoff.cs" Link="Tray\ReconnectBackoff.cs" />
     <Compile Include="..\SonicCube.Tray\Device\WorkModeManager.cs" Link="Tray\WorkModeManager.cs" />
+    <Compile Include="..\SonicCube.Tray\Native\Win32.cs" Link="Tray\Win32.cs" />
+    <Compile Include="..\SonicCube.Tray\TrayIconInput.cs" Link="Tray\TrayIconInput.cs" />
   </ItemGroup>
 
 </Project>

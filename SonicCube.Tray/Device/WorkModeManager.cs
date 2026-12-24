@@ -21,6 +21,9 @@ public sealed class WorkModeManager
     private bool _startupActionsDone;   // 本进程周期内初始启动动作只执行一次
     // Fast mode: startup actions are still owed because the device has not come online since launch.
     private volatile bool _reconnectPendingInitial;
+    // The switches as they were before sleep, and the connection that follows the one lost to it.
+    private DeviceCoordinator.SwitchStateSnapshot? _beforeSleep;
+    private long _wakeEpoch = -1;
 
     public WorkMode CurrentMode => _settings.Current.Mode;
 
@@ -87,7 +90,7 @@ public sealed class WorkModeManager
     }
 
     /// <summary>核心:读取当前状态,对未开启且已授权的目标写入 1 并验证回包。</summary>
-    private async Task ExecuteStartupActionsAsync(ActionSource source)
+    private async Task ExecuteStartupActionsAsync(ActionSource source, DeviceCoordinator.SwitchStateSnapshot? beforeSleep = null)
     {
         var s = _settings.Current.Startup;
         var session = _coordinator.Session;
@@ -100,7 +103,9 @@ public sealed class WorkModeManager
         // EFX
         if (s.EnableEFX)
         {
-            if (session.Global.Efx == 1)
+            if (beforeSleep?.Efx == 0)
+                Logging.Logger.Info("Auto", "EFX 在休眠前已关闭,唤醒后不自动开启");
+            else if (session.Global.Efx == 1)
                 Logging.Logger.Info("Auto", $"EFX 已开启,跳过 (source={source})");
             else
             {
@@ -114,6 +119,8 @@ public sealed class WorkModeManager
         {
             if (!s.PhantomPowerConsent)
                 Logging.Logger.Warn("Auto", $"48V 自动开启已启用但未获用户授权,跳过 (source={source})");
+            else if (beforeSleep?.Phantom48V == 0)
+                Logging.Logger.Info("Auto", "48V 在休眠前已关闭,唤醒后不自动开启");
             else if (session.Global.Phantom48V == 1)
                 Logging.Logger.Info("Auto", $"48V 已开启,跳过 (source={source})");
             else
@@ -215,12 +222,39 @@ public sealed class WorkModeManager
         if (s.Mode == WorkMode.FastConnection && s.Startup.ReapplyOnReconnect)
         {
             Logging.Logger.Info("Auto", $"设备重连(epoch={epoch}),执行重连自动动作");
-            _ = ExecuteStartupActionsAsync(ActionSource.DeviceReconnect);
+            DeviceCoordinator.SwitchStateSnapshot? beforeSleep;
+            lock (_sync) beforeSleep = epoch == _wakeEpoch ? _beforeSleep : null;
+            _ = ExecuteStartupActionsAsync(ActionSource.DeviceReconnect, beforeSleep);
         }
         else
         {
             Logging.Logger.Info("Auto", $"设备重连(epoch={epoch}),重连自动动作已关闭,仅恢复连接与状态");
         }
+    }
+
+    // ── 系统休眠 / 唤醒 ─────────────────────────────────────
+
+    /// <summary>
+    /// Remembers which switches are on. The device can lose power during sleep, so the automatic actions may
+    /// restore them after waking up, but waking up alone must never turn on 48V that the user had switched off.
+    /// </summary>
+    public void NotifySystemSuspending()
+    {
+        if (!_coordinator.IsConnected) return;
+        var switches = _coordinator.GetSwitchStates();
+        lock (_sync)
+        {
+            _beforeSleep = switches;
+            _wakeEpoch = _coordinator.ConnectEpoch + 1;
+        }
+    }
+
+    /// <summary>Fast mode: drops the connection, whose MIDI handles may be dead, so the monitor loop opens a new one.</summary>
+    public void NotifySystemResumed()
+    {
+        if (CurrentMode != WorkMode.FastConnection || !_coordinator.IsConnected) return;
+        NotifySystemSuspending(); // Windows can go to sleep without announcing it.
+        _ = _coordinator.DisconnectAsync("系统唤醒后重评估");
     }
 
     private void OnConnected() { /* 状态已由握手同步 */ }

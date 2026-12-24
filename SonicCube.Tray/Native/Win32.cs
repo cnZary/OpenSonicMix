@@ -37,6 +37,7 @@ internal static unsafe partial class Win32
     public const uint NIF_ICON = 0x2;
     public const uint NIF_TIP = 0x4;
     public const uint NIF_INFO = 0x10;
+    public const uint NIF_SHOWTIP = 0x80;
 
     public const uint NOTIFYICON_VERSION_4 = 4;
 
@@ -66,7 +67,8 @@ internal static unsafe partial class Win32
     public const int SW_SHOW = 5;
 
     public const uint GWLP_USERDATA = 0xFFFFFFE0; // -21
-    public const int HWND_MESSAGE = -3;
+    public const uint WS_POPUP = 0x80000000;
+    public const uint WS_EX_TOOLWINDOW = 0x80;
 
     public const uint CREATE_SUSPENDED = 0x4;
     public const uint DUPLICATE_SAME_ACCESS = 0x2;
@@ -135,6 +137,14 @@ internal static unsafe partial class Win32
         int x, int y, int nWidth, int nHeight,
         IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
 
+    /// <summary>
+    /// Creates an invisible top-level window. A message-only window (HWND_MESSAGE) would not do: it never
+    /// receives broadcasts such as TaskbarCreated, WM_POWERBROADCAST and WM_DEVICECHANGE.
+    /// </summary>
+    public static IntPtr CreateHiddenWindow(string className, string windowName, IntPtr hInstance) =>
+        CreateWindowEx(WS_EX_TOOLWINDOW, className, windowName, WS_POPUP,
+            0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero);
+
     [LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
     public static partial IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -183,6 +193,9 @@ internal static unsafe partial class Win32
     [LibraryImport("user32.dll", EntryPoint = "GetCursorPos")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorPos(out POINT lpPoint);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetDoubleClickTime")]
+    public static partial uint GetDoubleClickTime();
 
     [LibraryImport("user32.dll", EntryPoint = "SetForegroundWindow")]
     [return: MarshalAs(UnmanagedType.Bool)]
