@@ -194,8 +194,24 @@ public sealed class IpcServer
         _ = FinishCommandAsync(conn, msg, _coordinator.ToggleSwitchAsync(sw, ActionSource.ManualPanel, RequestBudget(msg), cancellationToken));
     }
 
+    // Validate before queuing: a rejected write must not open the device or reset the idle timer.
+    // The branch order matches HandleSetParameter, so the checked fields are the ones that are sent.
+    private static bool IsParameterAllowed(IpcMessage msg) => msg switch
+    {
+        { Address: { } address, IntValue: { } value } => ParameterGuard.IsAllowed(address, value),
+        { Address: { } address, FloatValue: { } value } => ParameterGuard.IsAllowed(address, value),
+        { Module: { } module, ParamIndex: { } index, FloatValue: { } value } => ParameterGuard.IsFxParameterAllowed(module, index, value),
+        _ => false,
+    };
+
     private void HandleSetParameter(PipeConnection conn, IpcMessage msg, CancellationToken cancellationToken)
     {
+        if (!IsParameterAllowed(msg))
+        {
+            Logging.Logger.Warn("IPC", $"拒绝参数写入: address=0x{msg.Address ?? 0:X8} module={msg.Module} param={msg.ParamIndex} int={msg.IntValue} float={msg.FloatValue}");
+            _ = SendErrorAsync(conn, msg.RequestId, "bad_param", "参数不完整或不允许");
+            return;
+        }
         // Enqueue on the pipe reader before awaiting: Task.Run here can reorder an algorithm
         // selection/reset and the parameter writes that follow it.
         Task<CommandResult> command;
@@ -204,13 +220,8 @@ public sealed class IpcServer
             command = _coordinator.SetParameterAsync(msg.Address.Value, msg.IntValue.Value, ActionSource.ManualPanel, budget, cancellationToken);
         else if (msg.Address.HasValue && msg.FloatValue.HasValue)
             command = _coordinator.SetParameterFloatAsync(msg.Address.Value, msg.FloatValue.Value, ActionSource.ManualPanel, budget, cancellationToken);
-        else if (msg.Module.HasValue && msg.ParamIndex.HasValue && msg.FloatValue.HasValue)
-            command = _coordinator.SetFxParameterAsync(msg.Module.Value, msg.ParamIndex.Value, msg.FloatValue.Value, ActionSource.ManualPanel, budget, cancellationToken);
         else
-        {
-            _ = SendErrorAsync(conn, msg.RequestId, "bad_param", "参数不完整");
-            return;
-        }
+            command = _coordinator.SetFxParameterAsync(msg.Module!.Value, msg.ParamIndex!.Value, msg.FloatValue!.Value, ActionSource.ManualPanel, budget, cancellationToken);
         _ = FinishCommandAsync(conn, msg, command);
     }
 
