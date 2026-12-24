@@ -344,6 +344,37 @@ public sealed class ControlInteractionTests
         Assert.AreEqual(expected, knob.Value, 1e-9);
     }
 
+    [TestMethod]
+    [DataRow("29.4", 29.4)]
+    [DataRow("29,4", 29.4)]
+    [DataRow(" 7 ", 7.0)]
+    [DataRow("-3", 0.0)]
+    [DataRow("250", 100.0)]
+    [DataRow("nan", null)]
+    [DataRow("NaN", null)]
+    [DataRow("Infinity", null)]
+    [DataRow("-\u221E", null)]
+    [DataRow("1e999", null)]
+    [DataRow("1,2,3", null)]
+    [DataRow("abc", null)]
+    [DataRow("", null)]
+    public void Knob_TypedTextIsReadAsANumberOrIgnored(string typed, double? expected)
+    {
+        var knob = new KnobControl();
+        knob.Configure(0, 100, 0.1, 0, "Send");
+        knob.SetValueSilently(10);
+        var sent = new List<double>();
+        knob.ValueCommitted += sent.Add;
+        var editor = Field<TextBox>(knob, "_editor");
+        editor.Text = typed;
+        editor.Visibility = Visibility.Visible;
+        Invoke(knob, "CommitEditor");
+        Assert.AreEqual(Visibility.Collapsed, editor.Visibility);
+        Assert.AreEqual(expected ?? 10, knob.Value, 1e-9);
+        Assert.HasCount(expected is null ? 0 : 1, sent);
+        if (expected is not null) Assert.AreEqual(expected.Value, sent[0], 1e-9);
+    }
+
     private static FrameworkElement CreateContinuousControl(string kind) => kind switch
     {
         "knob" => new KnobControl(),

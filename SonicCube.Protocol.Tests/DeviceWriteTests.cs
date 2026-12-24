@@ -187,6 +187,80 @@ public sealed class DeviceWriteTests
         }
     }
 
+    [TestMethod]
+    [DataRow("panel", 0, 1, 1)]
+    [DataRow("tray turns 48V off", 1, 0, 1)]
+    [DataRow("panel turns 48V off", 1, 0, 1)]
+    [DataRow("mode switch", 0, 0, 0)]
+    [DataRow("panel after sleep", 0, 0, 1)]
+    public async Task ReconnectMadeByTheUser_StillRunsTheAutomaticActions(string how, int phantomOnReturn, int expected48V, int expectedEfx)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "soniccube-test-" + Guid.NewGuid().ToString("N"));
+        using var device = new EmulatedDevice();
+        bool present = true;
+        var coordinator = new DeviceCoordinator(
+            () => Volatile.Read(ref present) ? device.OpenSession() : throw new MidiException("not present"),
+            () => Volatile.Read(ref present));
+        var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
+        settings.ApplyUpdate(s =>
+        {
+            s.Mode = WorkMode.FastConnection;
+            s.Startup.EnableEFX = s.Startup.Enable48V = s.Startup.PhantomPowerConsent = s.Startup.ReapplyOnReconnect = true;
+        });
+        var manager = new WorkModeManager(coordinator, settings);
+        async Task WaitFor(Func<bool> condition, string what)
+        {
+            var deadline = DateTime.UtcNow + Limit;
+            while (!condition())
+            {
+                Assert.IsTrue(DateTime.UtcNow < deadline, what);
+                await Task.Delay(20);
+            }
+        }
+        try
+        {
+            manager.Start();
+            await WaitFor(() => device.Efx == 1 && device.Phantom48V == 1 && !coordinator.HasPendingWork, "startup actions");
+
+            if (how == "panel after sleep")
+            {
+                // 48V was switched off before sleep; EFX was on.
+                Assert.IsTrue((await coordinator.ToggleSwitchAsync(QuickSwitch.Phantom48V, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+                manager.NotifySystemSuspending();
+                Volatile.Write(ref present, false);
+                manager.NotifySystemResumed();
+            }
+            else Volatile.Write(ref present, false);
+            await WaitFor(() => !coordinator.IsConnected, "the lost connection is noticed");
+            device.Efx = 0;
+            device.Phantom48V = phantomOnReturn;
+            // Any attempt of the monitor loop fails until now, so the user's own action comes first.
+            await coordinator.EnqueueAndWaitAsync(_ => Task.FromResult(CommandResult.Ok())).WaitAsync(Limit);
+            if (how == "mode switch") manager.SetMode(WorkMode.LowResource);
+            Volatile.Write(ref present, true);
+            var result = how switch
+            {
+                "tray turns 48V off" => await coordinator.ToggleSwitchAsync(QuickSwitch.Phantom48V, ActionSource.ManualTray).WaitAsync(Limit),
+                "panel turns 48V off" => await coordinator.SetParameterAsync(CommandAddress.Phantom48V, 0, ActionSource.ManualPanel).WaitAsync(Limit),
+                "mode switch" => manager.TrySetMode(WorkMode.FastConnection, out _) ? CommandResult.Ok() : CommandResult.Fail("mode"),
+                _ => await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit),
+            };
+            Assert.IsTrue(result.Success, result.ErrorDetail);
+
+            // The monitor loop looks every 2 seconds. Wait past it, so that a switch turned on wrongly is seen too.
+            await Task.Delay(3000);
+            Assert.IsTrue(coordinator.IsConnected);
+            Assert.AreEqual(expectedEfx, device.Efx, "EFX");
+            Assert.AreEqual(expected48V, device.Phantom48V, "48V");
+        }
+        finally
+        {
+            manager.Shutdown();
+            coordinator.Shutdown();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
     private sealed class EmulatedDevice : IDisposable
     {

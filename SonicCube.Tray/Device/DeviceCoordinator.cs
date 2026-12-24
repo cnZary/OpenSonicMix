@@ -31,6 +31,8 @@ public sealed class DeviceCoordinator
     private DeviceSession? _session;
     private ConnectionState _state = ConnectionState.Disconnected;
     private long _connectEpoch; // 每次成功建连递增,用于区分「可信离线→在线」转换与过期操作
+    // The connection during which the user last operated a switch, by address. Only used on the command queue.
+    private readonly Dictionary<uint, long> _userChangeEpochs = new();
 
     public event Action<ConnectionState>? StateChanged;
     public event Action? Connected;                 // 建连+握手+状态同步完成
@@ -364,6 +366,7 @@ public sealed class DeviceCoordinator
             _ => (0u, ""),
         };
         if (address == 0) return CommandResult.Fail("unknown", "未知开关");
+        _userChangeEpochs[address] = ConnectEpoch; // Only the user toggles switches.
 
         int target = ReadCurrentInt(address) == 1 ? 0 : 1;
         var r = await WriteIntVerifiedAsync(address, target, ct).ConfigureAwait(false);
@@ -503,6 +506,12 @@ public sealed class DeviceCoordinator
         {
             var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
             if (!c.Success) return c;
+            // An automatic action must not undo what the user has chosen since the device came online.
+            // Checked here, on the command queue, so that a click queued before it always counts.
+            if (source is not (ActionSource.Startup or ActionSource.DeviceReconnect))
+                _userChangeEpochs[fullAddress] = ConnectEpoch;
+            else if (_userChangeEpochs.TryGetValue(fullAddress, out long epoch) && epoch == ConnectEpoch)
+                return CommandResult.Fail("user_changed", "用户已手动操作该开关");
             if (CommandAddress.TypeOf(fullAddress) == CommandAddress.FxModuleEnable)
                 return await WriteFxModuleEnableAsync(CommandAddress.LocationOf(fullAddress), value, ct).ConfigureAwait(false);
             return await WriteIntVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);

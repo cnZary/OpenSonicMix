@@ -21,6 +21,8 @@ public sealed class WorkModeManager
     private bool _startupActionsDone;   // 本进程周期内初始启动动作只执行一次
     // Fast mode: startup actions are still owed because the device has not come online since launch.
     private volatile bool _reconnectPendingInitial;
+    // Fast mode: the last connection that was lost. Whoever makes the next one, it counts as a reconnect.
+    private long _lostEpoch = -1;
     // The switches as they were before sleep, and the connection that follows the one lost to it.
     private DeviceCoordinator.SwitchStateSnapshot? _beforeSleep;
     private long _wakeEpoch = -1;
@@ -166,14 +168,16 @@ public sealed class WorkModeManager
             if (_coordinator.IsConnected && !_coordinator.IsConnectionAlive())
             {
                 Logging.Logger.Info("Device", "快速连接模式:检测到设备端口消失,断开并重连");
+                Volatile.Write(ref _lostEpoch, _coordinator.ConnectEpoch);
                 await _coordinator.DisconnectAsync("设备端口消失");
             }
 
             if (_coordinator.IsConnected)
             {
                 backoff.Reset();
-                // The Panel or a manual command may have made the first connection instead of this loop.
-                if (_reconnectPendingInitial) OnReconnected();
+                // The Panel or a manual command may have made this connection instead of this loop.
+                long lost = Volatile.Read(ref _lostEpoch);
+                if (_reconnectPendingInitial || (lost >= 0 && _coordinator.ConnectEpoch > lost)) OnReconnected();
             }
             else if (!_coordinator.HasPendingWork)
             {
@@ -254,6 +258,7 @@ public sealed class WorkModeManager
     {
         if (CurrentMode != WorkMode.FastConnection || !_coordinator.IsConnected) return;
         NotifySystemSuspending(); // Windows can go to sleep without announcing it.
+        Volatile.Write(ref _lostEpoch, _coordinator.ConnectEpoch);
         _ = _coordinator.DisconnectAsync("系统唤醒后重评估");
     }
 
@@ -344,6 +349,7 @@ public sealed class WorkModeManager
         Logging.Logger.Info("Mode", $"工作模式切换: {old} → {mode}");
         // Switching modes must never trigger automatic actions, including startup actions still owed.
         _reconnectPendingInitial = false;
+        Volatile.Write(ref _lostEpoch, -1);
 
         if (mode == WorkMode.FastConnection)
         {

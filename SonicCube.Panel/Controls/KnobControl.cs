@@ -287,7 +287,7 @@ public sealed class KnobControl : FrameworkElement
         if (_editor.Visibility != Visibility.Visible) return;
         // The shown text is rounded, so leaving it untouched must not send the rounded value.
         if (_editor.Text != _editorInitialText
-            && double.TryParse(_editor.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+            && TryReadNumber(_editor.Text, out double v))
         {
             v = Snap(Math.Clamp(v, Minimum, Maximum));
             SetValueInternal(v);
@@ -297,6 +297,11 @@ public sealed class KnobControl : FrameworkElement
         }
         _editor.Visibility = Visibility.Collapsed;
     }
+
+    // Many regions write decimals with a comma. "NaN" and "Infinity" parse as numbers but are not settings.
+    private static bool TryReadNumber(string text, out double value) =>
+        double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+        && double.IsFinite(value);
 
     // ── 缓存资源 ──
     private Brush? _panelDeep, _accent, _accentHover, _off, _textPrimary, _textSecondary, _textDisabled, _pillFill;
