@@ -17,6 +17,7 @@ internal static unsafe partial class Win32
     public const int WM_LBUTTONUP = 0x0202;
     public const int WM_LBUTTONDBLCLK = 0x0203;
     public const int WM_CONTEXTMENU = 0x007B;
+    public const int WM_TIMER = 0x0113;
     public const int WM_POWERBROADCAST = 0x0218;
     public const int WM_DEVICECHANGE = 0x0219;
 
@@ -40,6 +41,7 @@ internal static unsafe partial class Win32
     public const uint NIF_SHOWTIP = 0x80;
 
     public const uint NOTIFYICON_VERSION_4 = 4;
+    public const int NIN_KEYSELECT = WM_USER + 1; // Enter or Space on the icon
 
     public const int MF_STRING = 0x0;
     public const int MF_SEPARATOR = 0x800;
@@ -171,6 +173,13 @@ internal static unsafe partial class Win32
 
     [LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
     public static partial IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetTimer")]
+    public static partial IntPtr SetTimer(IntPtr hWnd, IntPtr nIDEvent, uint uElapse, IntPtr lpTimerFunc);
+
+    [LibraryImport("user32.dll", EntryPoint = "KillTimer")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool KillTimer(IntPtr hWnd, IntPtr uIDEvent);
 
     [LibraryImport("shell32.dll", EntryPoint = "Shell_NotifyIconW")]
     [return: MarshalAs(UnmanagedType.Bool)]

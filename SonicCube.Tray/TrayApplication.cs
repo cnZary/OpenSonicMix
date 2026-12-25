@@ -14,6 +14,8 @@ internal sealed class TrayApplication : IDisposable
 {
     private const uint WmTrayCallback = Win32.WM_USER + 1;
     private const uint TrayIconId = 1;
+    private const int RetryTimerId = 1;
+    private const uint RetryDelayMs = 2000;
 
     // 菜单命令 ID
     private const int Cmd48V = 1001;
@@ -31,8 +33,9 @@ internal sealed class TrayApplication : IDisposable
     private IntPtr _hIcon;
     private uint _taskbarCreatedMsg;
     private Win32.WndProcDelegate? _wndProc; // 保持委托存活
-    private bool _iconAdded;
+    private readonly TrayIconKeeper _icon;
     private readonly TrayIconInput _iconInput = new();
+    private bool _showLoadWarning;
 
     private readonly DeviceCoordinator _coordinator;
     private readonly WorkModeManager _modeManager;
@@ -45,6 +48,8 @@ internal sealed class TrayApplication : IDisposable
         _modeManager = modeManager;
         _settings = settings;
         _ipc = ipc;
+        _icon = new TrayIconKeeper(NotifyIcon);
+        _showLoadWarning = settings.LoadWarning is not null;
     }
 
     public unsafe int Run()
@@ -66,8 +71,6 @@ internal sealed class TrayApplication : IDisposable
 
         _hIcon = LoadTrayIcon();
         AddTrayIcon();
-        if (_settings.LoadWarning is not null)
-            ShowBalloon(S(Localization.TrayStrings.Key.SettingsReset), S(Localization.TrayStrings.Key.SettingsResetHint));
 
         // 消息循环
         Win32.MSG msg;
@@ -98,23 +101,25 @@ internal sealed class TrayApplication : IDisposable
         return h;
     }
 
-    private unsafe void AddTrayIcon()
+    private void AddTrayIcon()
     {
-        var nid = BuildNotifyIcon();
-        if (Win32.Shell_NotifyIcon(Win32.NIM_ADD, &nid))
+        if (!_icon.Add())
         {
-            _iconAdded = true;
-            nid.uVersion = Win32.NOTIFYICON_VERSION_4;
-            _iconInput.SendsContextMenu = Win32.Shell_NotifyIcon(Win32.NIM_SETVERSION, &nid);
+            Win32.SetTimer(_hwnd, RetryTimerId, RetryDelayMs, IntPtr.Zero);
+            return;
         }
+        Win32.KillTimer(_hwnd, RetryTimerId);
+        _iconInput.SendsContextMenu = _icon.HasVersion4;
+        if (!_showLoadWarning) return;
+        _showLoadWarning = false; // A notification needs the icon, so it had to wait until now.
+        ShowBalloon(S(Localization.TrayStrings.Key.SettingsReset), S(Localization.TrayStrings.Key.SettingsResetHint));
     }
 
-    private unsafe void RemoveTrayIcon()
+    private unsafe bool NotifyIcon(uint message)
     {
-        if (!_iconAdded) return;
         var nid = BuildNotifyIcon();
-        Win32.Shell_NotifyIcon(Win32.NIM_DELETE, &nid);
-        _iconAdded = false;
+        if (message == Win32.NIM_SETVERSION) nid.uVersion = Win32.NOTIFYICON_VERSION_4;
+        return Win32.Shell_NotifyIcon(message, &nid);
     }
 
     private Win32.NOTIFYICONDATAW BuildNotifyIcon()
@@ -147,10 +152,7 @@ internal sealed class TrayApplication : IDisposable
     {
         if (msg == _taskbarCreatedMsg)
         {
-            // Explorer 重启:恢复托盘图标。
-            // Windows also sends this when the display scaling changes. The old icon still exists then, and
-            // adding it again would fail, so remove it first.
-            RemoveTrayIcon();
+            // Explorer 重启:恢复托盘图标。Windows also sends this when the display scaling changes.
             AddTrayIcon();
             return IntPtr.Zero;
         }
@@ -158,7 +160,11 @@ internal sealed class TrayApplication : IDisposable
         switch (msg)
         {
             case WmTrayCallback:
-                HandleTrayCallback(lParam);
+                HandleTrayCallback(wParam, lParam);
+                return IntPtr.Zero;
+
+            case Win32.WM_TIMER when wParam == RetryTimerId:
+                AddTrayIcon();
                 return IntPtr.Zero;
 
             case Win32.WM_COMMAND:
@@ -176,32 +182,33 @@ internal sealed class TrayApplication : IDisposable
                 return (IntPtr)1;
 
             case Win32.WM_DESTROY:
-                RemoveTrayIcon();
+                _icon.Remove();
                 Win32.PostQuitMessage(0);
                 return IntPtr.Zero;
         }
         return Win32.DefWindowProc(hWnd, msg, wParam, lParam);
     }
 
-    private void HandleTrayCallback(IntPtr lParam)
+    private void HandleTrayCallback(IntPtr wParam, IntPtr lParam)
     {
-        uint mouseMsg = (uint)(lParam.ToInt64() & 0xFFFF);
+        uint message = (uint)(lParam.ToInt64() & 0xFFFF);
         uint doubleClickTime = Win32.GetDoubleClickTime();
-        switch (_iconInput.Read(mouseMsg, Environment.TickCount64, doubleClickTime))
+        switch (_iconInput.Read(message, Environment.TickCount64, doubleClickTime))
         {
             case TrayIconAction.OpenPanel:
                 OpenPanel();
                 _iconInput.IgnoreClicks(Environment.TickCount64, doubleClickTime);
                 break;
             case TrayIconAction.ShowMenu:
-                ShowContextMenu();
+                Win32.GetCursorPos(out var mouse);
+                ShowContextMenu(_iconInput.GetMenuPosition(wParam, mouse));
                 break;
         }
     }
 
     // ── 快速菜单 ────────────────────────────────────────────
 
-    private void ShowContextMenu()
+    private void ShowContextMenu(Win32.POINT position)
     {
         var menu = Win32.CreatePopupMenu();
 
@@ -239,10 +246,9 @@ internal sealed class TrayApplication : IDisposable
 
         // 菜单需要前台窗口才能正确收回焦点。
         Win32.SetForegroundWindow(_hwnd);
-        Win32.GetCursorPos(out var pt);
         int cmd = Win32.TrackPopupMenuEx(menu,
             Win32.TPM_RETURNCMD | Win32.TPM_NONOTIFY | Win32.TPM_RIGHTBUTTON | Win32.TPM_BOTTOMALIGN,
-            pt.x, pt.y, _hwnd, IntPtr.Zero);
+            position.x, position.y, _hwnd, IntPtr.Zero);
         Win32.DestroyMenu(menu);
         Win32.PostMessage(_hwnd, Win32.WM_NULL, IntPtr.Zero, IntPtr.Zero);
 
@@ -338,13 +344,13 @@ internal sealed class TrayApplication : IDisposable
         _modeManager.Shutdown();
         _ipc.Stop();
         _coordinator.Shutdown();
-        RemoveTrayIcon();
+        _icon.Remove();
         Win32.DestroyWindow(_hwnd);
     }
 
     public void Dispose()
     {
-        RemoveTrayIcon();
+        _icon.Remove();
         foreach (var p in _allocated)
             System.Runtime.InteropServices.Marshal.FreeHGlobal(p);
     }

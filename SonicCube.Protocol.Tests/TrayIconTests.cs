@@ -30,6 +30,102 @@ public sealed class TrayIconTests
     }
 
     [TestMethod]
+    public void KeyOnTheIcon_OpensThePanelOnce()
+    {
+        var input = new TrayIconInput { SendsContextMenu = true };
+        int opened = 0;
+        // Windows reports Enter twice and Space once. The second report is read after the Panel was started.
+        foreach (long time in new long[] { 1000, 2100, 5000 })
+            if (input.Read(Win32.NIN_KEYSELECT, time, DoubleClickTime) == TrayIconAction.OpenPanel)
+            {
+                opened++;
+                input.IgnoreClicks(time + 1000, DoubleClickTime);
+            }
+        Assert.AreEqual(2, opened);
+    }
+
+    [TestMethod]
+    [DataRow(2673, 2130)]
+    [DataRow(-1280, 700)]
+    [DataRow(5000, -40)]
+    public void Menu_OpensAtTheIconAndNotAtTheMouse(int x, int y)
+    {
+        var mouse = new Win32.POINT { x = 11, y = 22 };
+        var reported = (IntPtr)(long)(uint)(y << 16 | x & 0xFFFF); // as Windows sends it
+        var position = new TrayIconInput { SendsContextMenu = true }.GetMenuPosition(reported, mouse);
+        Assert.AreEqual((x, y), (position.x, position.y));
+        // Without version 4, this value is the number of the icon.
+        position = new TrayIconInput().GetMenuPosition(1, mouse);
+        Assert.AreEqual((11, 22), (position.x, position.y));
+    }
+
+    /// <summary>Behaves like the taskbar: the same icon cannot be added twice, and does not exist before it is added.</summary>
+    private sealed class FakeTaskbar
+    {
+        public bool HasIcon, Refuses, AnswersTooLate, KnowsVersion4 = true;
+        public int Failures;
+
+        public bool Notify(uint message)
+        {
+            bool done = !Refuses;
+            switch (message)
+            {
+                case Win32.NIM_ADD: done &= !HasIcon; HasIcon |= done; break;
+                case Win32.NIM_DELETE: done &= HasIcon; HasIcon &= !done; break;
+                case Win32.NIM_SETVERSION: done &= HasIcon && KnowsVersion4; break;
+                default: Assert.Fail($"Unexpected message {message}."); break;
+            }
+            if (AnswersTooLate) done = false;
+            if (message == Win32.NIM_ADD && !done) Failures++;
+            return done;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)] // The taskbar is not there yet.
+    [DataRow(true)] // It is so busy that Windows gives up waiting, but it does add the icon.
+    public void RefusedIcon_CanBeAddedLater(bool existsAnyway)
+    {
+        var taskbar = new FakeTaskbar { Refuses = !existsAnyway, AnswersTooLate = existsAnyway };
+        var icon = new TrayIconKeeper(taskbar.Notify);
+        for (int i = 0; i < 3; i++) Assert.IsFalse(icon.Add());
+        Assert.AreEqual(existsAnyway, taskbar.HasIcon);
+        taskbar.Refuses = taskbar.AnswersTooLate = false;
+        Assert.IsTrue(icon.Add());
+        Assert.IsTrue(taskbar.HasIcon && icon.HasVersion4);
+        Assert.AreEqual(3, taskbar.Failures);
+
+        // The taskbar was restarted without the icon, or announces a new scaling and still has it.
+        foreach (bool restarted in new[] { true, false })
+        {
+            if (restarted) taskbar.HasIcon = false;
+            Assert.IsTrue(icon.Add());
+            Assert.IsTrue(taskbar.HasIcon);
+        }
+        icon.Remove();
+        Assert.IsFalse(taskbar.HasIcon);
+    }
+
+    [TestMethod]
+    public void IconThatWasOnlyReportedAsRefused_IsRemovedOnExit()
+    {
+        var taskbar = new FakeTaskbar { AnswersTooLate = true };
+        var icon = new TrayIconKeeper(taskbar.Notify);
+        Assert.IsFalse(icon.Add());
+        Assert.IsTrue(taskbar.HasIcon);
+        icon.Remove();
+        Assert.IsFalse(taskbar.HasIcon);
+    }
+
+    [TestMethod]
+    public void OldTaskbar_IsRecognized()
+    {
+        var icon = new TrayIconKeeper(new FakeTaskbar { KnowsVersion4 = false }.Notify);
+        Assert.IsTrue(icon.Add());
+        Assert.IsFalse(icon.HasVersion4);
+    }
+
+    [TestMethod]
     public void SlowSecondClickOfADoubleClick_IsStillIgnored()
     {
         var input = new TrayIconInput();
