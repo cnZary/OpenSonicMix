@@ -70,17 +70,20 @@ public static class IpcFraming
 /// </summary>
 public sealed class PipeConnection : IDisposable
 {
+    /// <summary>So many messages only wait when the other side has stopped reading. Levels do not add up, so they do not count.</summary>
+    public const int MaxQueuedMessages = 1024;
+
     private readonly PipeStream _stream;
     // A null message is the single pending-meter marker. Reliable messages keep their
     // FIFO positions; replacing a meter never adds another item behind a blocked pipe.
     private readonly System.Threading.Channels.Channel<(IpcMessage? Msg, TaskCompletionSource? Tcs, CancellationToken Token)> _writeQueue =
-        System.Threading.Channels.Channel.CreateUnbounded<(IpcMessage?, TaskCompletionSource?, CancellationToken)>();
+        System.Threading.Channels.Channel.CreateBounded<(IpcMessage?, TaskCompletionSource?, CancellationToken)>(MaxQueuedMessages);
     private readonly object _meterSync = new();
     private IpcMessage? _pendingMeter;
     private bool _meterQueued;
     private readonly byte[] _buf = new byte[IpcFraming.MaxMessageBytes + 1];
     private int _len;
-    private int _stopped;
+    private int _stopped, _overflowed;
     private CancellationTokenSource? _readCts;
     private CancellationTokenSource? _writeCts;
 
@@ -89,6 +92,8 @@ public sealed class PipeConnection : IDisposable
 
     public PipeStream Stream => _stream;
     public bool IsConnected => Volatile.Read(ref _stopped) == 0 && _stream.IsConnected;
+    /// <summary>Whether the connection was closed because the other side had stopped reading.</summary>
+    public bool Overflowed => Volatile.Read(ref _overflowed) != 0;
 
     public PipeConnection(PipeStream stream) => _stream = stream;
 
@@ -99,7 +104,7 @@ public sealed class PipeConnection : IDisposable
         if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
         if (!_writeQueue.Writer.TryWrite((msg, tcs, ct)))
         {
-            tcs.TrySetException(new InvalidOperationException("写泵已停止"));
+            tcs.TrySetException(new InvalidOperationException("写泵已停止或队列已满"));
             return tcs.Task;
         }
         return ct.CanBeCanceled ? tcs.Task.WaitAsync(ct) : tcs.Task;
@@ -110,7 +115,11 @@ public sealed class PipeConnection : IDisposable
     {
         if (msg.Type != IpcMessageType.MeterUpdate)
         {
-            _writeQueue.Writer.TryWrite((msg, null, default));
+            // Without this message the other side would go on with an old state, so it has to connect again and
+            // start from a new snapshot. Not closed right here: the caller may hold a lock that a subscriber of
+            // Disconnected needs.
+            if (!_writeQueue.Writer.TryWrite((msg, null, default)) && Volatile.Read(ref _stopped) == 0
+                && Interlocked.Exchange(ref _overflowed, 1) == 0) _ = Task.Run(Dispose);
             return;
         }
 

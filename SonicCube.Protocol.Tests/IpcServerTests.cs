@@ -5,6 +5,7 @@ using System.Text.Json;
 using SonicCube.Protocol.Commands;
 using SonicCube.Protocol.Models;
 using SonicCube.Shared.Ipc;
+using SonicCube.Tray.Device;
 using SonicCube.Tray.Ipc;
 using SonicCube.Tray.Settings;
 
@@ -107,6 +108,24 @@ public sealed class IpcServerTests
     }
 
     [TestMethod]
+    public async Task PanelThatStopsReading_IsDisconnectedAndCanComeBack()
+    {
+        await using var panel = await PanelConnection.OpenAsync(reads: false);
+        var rig = panel.Rig;
+        await panel.SubscribeWithoutReadingAsync();
+        // Each change is reported to the Panel. Only a limited number of reports may wait for it.
+        int changes = 0;
+        for (; panel.IsConnectedInTray && changes < 4 * PipeConnection.MaxQueuedMessages; changes++)
+            Assert.IsTrue((await rig.Coordinator.ToggleSwitchAsync(QuickSwitch.Monitor, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+        Assert.IsGreaterThan(PipeConnection.MaxQueuedMessages / 2, changes, "A Panel that is only slow keeps its connection.");
+        await rig.WaitForAsync(() => !rig.Coordinator.PanelOpen, "the connection is closed");
+
+        await panel.ReconnectAsync();
+        var state = (await panel.SendAsync("""{"type":"get_state"}""")).State!;
+        Assert.AreEqual(changes % 2, state.Monitor);
+    }
+
+    [TestMethod]
     [DataRow(196625u, CommandAddress.Efx)]
     [DataRow(851984u, CommandAddress.Send)]
     [DataRow(196627u, CommandAddress.SysCommandJump)]
@@ -116,29 +135,52 @@ public sealed class IpcServerTests
     {
         private readonly ConcurrentDictionary<string, TaskCompletionSource<IpcMessage>> _replies = new();
         private readonly IpcServer _server;
-        private readonly PipeConnection _pipe;
+        private PipeConnection _pipe;
+        private readonly string _name;
         private int _requests;
         public DeviceWriteTests.Rig Rig { get; }
         public string Settings => JsonSerializer.Serialize(Rig.Settings.Current, SettingsJsonContext.Default.AppSettings);
 
-        private PanelConnection(DeviceWriteTests.Rig rig, IpcServer server, PipeConnection pipe)
+        private PanelConnection(DeviceWriteTests.Rig rig, IpcServer server, string name, PipeConnection pipe, bool reads)
         {
-            (Rig, _server, _pipe) = (rig, server, pipe);
+            (Rig, _server, _name, _pipe) = (rig, server, name, pipe);
+            if (reads) StartReading();
+        }
+
+        private void StartReading()
+        {
             _pipe.MessageReceived += msg => { if (msg.RequestId is { } id) _replies[id].TrySetResult(msg); };
             _pipe.StartReadLoop();
         }
 
+        public bool IsConnectedInTray => Rig.Coordinator.PanelOpen;
+
+        public Task SubscribeWithoutReadingAsync() =>
+            IpcFraming.WriteAsync(_pipe.Stream, new IpcMessage { Type = IpcMessageType.Subscribe }, CancellationToken.None);
+
+        public async Task ReconnectAsync()
+        {
+            _pipe.Dispose();
+            _pipe = new PipeConnection(await ConnectAsync(_name));
+            StartReading();
+        }
+
+        private static async Task<NamedPipeClientStream> ConnectAsync(string name)
+        {
+            var stream = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await stream.ConnectAsync((int)Limit.TotalMilliseconds);
+            return stream;
+        }
+
         /// <summary>Connects the Panel and waits until the Tray has opened the device for it.</summary>
-        public static async Task<PanelConnection> OpenAsync()
+        public static async Task<PanelConnection> OpenAsync(bool reads = true)
         {
             var rig = new DeviceWriteTests.Rig(WorkMode.FastConnection);
             rig.Device.UseGlobalEqWithOtherValues();
             string name = "soniccube-ipc-test-" + Guid.NewGuid().ToString("N");
             var server = new IpcServer(rig.Coordinator, rig.Manager, rig.Settings, name);
             server.Start();
-            var stream = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
-            await stream.ConnectAsync((int)Limit.TotalMilliseconds);
-            var panel = new PanelConnection(rig, server, new PipeConnection(stream));
+            var panel = new PanelConnection(rig, server, name, new PipeConnection(await ConnectAsync(name)), reads);
             await rig.WaitForAsync(() => rig.Coordinator.IsConnected && !rig.Coordinator.HasPendingWork, "the device is connected");
             return panel;
         }

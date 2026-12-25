@@ -12,8 +12,11 @@ namespace SonicCube.Shared.Midi;
 /// </summary>
 public sealed class DeviceSession : IDisposable
 {
-    /// <summary>设备回包等待超时。</summary>
-    public TimeSpan ResponseTimeout { get; set; } = TimeSpan.FromMilliseconds(1500);
+    /// <summary>
+    /// How long to wait for an answer before asking again. The device answers within a few milliseconds. An answer
+    /// that comes later still counts for the next try, so a longer wait would only delay everything after a loss.
+    /// </summary>
+    public TimeSpan ResponseTimeout { get; set; } = TimeSpan.FromMilliseconds(500);
     /// <summary>连续分片发送间隔(约 1ms,见 PROTOCOL.md 8.1)。</summary>
     public TimeSpan ChunkInterval { get; set; } = TimeSpan.FromMilliseconds(1);
 
@@ -190,12 +193,12 @@ public sealed class DeviceSession : IDisposable
 
     /// <summary>请求重试次数(设备可能在电平包洪峰或忙时丢包,与官方 300ms 轮询一致)。</summary>
     public int RequestRetries { get; set; } = 4;
-    /// <summary>设置重试次数(设置不重复执行副作用,仅当未收到回包时重发)。</summary>
-    public int SetRetries { get; set; } = 3;
 
     /// <summary>发送请求并等待同 cmdAddr 回包,带有限重试。</summary>
-    public async Task<byte[]> RequestAsync(uint cmdAddr, CancellationToken ct = default)
+    /// <param name="patient">Tries twice as often, for a device that may not be ready yet.</param>
+    public async Task<byte[]> RequestAsync(uint cmdAddr, CancellationToken ct = default, bool patient = false)
     {
+        int tries = patient ? RequestRetries * 2 : RequestRetries;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         ct = linked.Token;
         await _requestGate.WaitAsync(ct).ConfigureAwait(false);
@@ -207,7 +210,7 @@ public sealed class DeviceSession : IDisposable
                 {
                     return await RequestOnceAsync(cmdAddr, ct).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested && attempt < RequestRetries - 1)
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && attempt < tries - 1)
                 {
                     // 单次响应超时,重试。
                 }
@@ -240,26 +243,16 @@ public sealed class DeviceSession : IDisposable
         }
     }
 
-    /// <summary>发送设置并等待同 cmdAddr 确认回包(见 7.3:发送完成不代表成功),带有限重试。</summary>
+    /// <summary>
+    /// 发送设置并等待同 cmdAddr 确认回包(见 7.3:发送完成不代表成功)。
+    /// Sent only once: without a confirmation, look at what the device has now before sending it again.
+    /// </summary>
     public async Task<byte[]> SetAsync(uint cmdAddr, byte[] data, CancellationToken ct = default)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         ct = linked.Token;
         await _requestGate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            for (int attempt = 0; ; attempt++)
-            {
-                try
-                {
-                    return await SetOnceAsync(cmdAddr, data, ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested && attempt < SetRetries - 1)
-                {
-                    // 单次响应超时,重发。设置是幂等的(写绝对值,非 Toggle),重发安全。
-                }
-            }
-        }
+        try { return await SetOnceAsync(cmdAddr, data, ct).ConfigureAwait(false); }
         finally { _requestGate.Release(); }
     }
 
@@ -314,7 +307,7 @@ public sealed class DeviceSession : IDisposable
     /// <summary>标准握手:请求 SOFTWARE_STATE → 整包预设 → 全部全局参数,初始化缓存。</summary>
     public async Task HandshakeAsync(CancellationToken ct = default)
     {
-        await RequestAsync(CommandAddress.SoftwareState, ct).ConfigureAwait(false);
+        await RequestAsync(CommandAddress.SoftwareState, ct, patient: true).ConfigureAwait(false);
         await RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false);
         await RequestAsync(CommandAddress.Global, ct).ConfigureAwait(false);
         lock (_recvSync)

@@ -7,7 +7,15 @@ public sealed class CommandQueueTests
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
     private static TaskCompletionSource Gate() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private static SerialCommandQueue<string, string> CreateQueue() => new((code, _) => code);
+    private static SerialCommandQueue<string, Func<CancellationToken, Task<string>>, string> CreateQueue() => CreateQueue<string>();
+    /// <summary>The value of a continuous write is what it does. Writes made together run one after the other.</summary>
+    private static SerialCommandQueue<TKey, Func<CancellationToken, Task<string>>, string> CreateQueue<TKey>() where TKey : notnull =>
+        new((code, _) => code, async (writes, ct) =>
+        {
+            var results = new string[writes.Count];
+            for (int i = 0; i < results.Length; i++) results[i] = await writes[i].Value(ct);
+            return results;
+        });
 
     [TestMethod]
     [DataRow(100)]
@@ -52,7 +60,7 @@ public sealed class CommandQueueTests
     [TestMethod]
     public async Task DistinctFullAddressesAndFxKeys_RetainTheirOwnLatestValues()
     {
-        var queue = new SerialCommandQueue<(uint Address, int Module, int Parameter), string>((code, _) => code);
+        var queue = CreateQueue<(uint Address, int Module, int Parameter)>();
         var started = Gate();
         var release = Gate();
         var writes = new List<string>();
@@ -99,6 +107,121 @@ public sealed class CommandQueueTests
             release.SetResult();
             await Task.WhenAll(blocker, before, reset, after, algorithm, final).WaitAsync(Budget);
             CollectionAssert.AreEqual(new[] { "before-reset", "reset", "after-reset", "algorithm", "final" }, writes);
+        }
+        finally { queue.Stop(); await queue.Completion.WaitAsync(Budget); }
+    }
+
+    [TestMethod]
+    public async Task ContinuousWritesInARow_RunTogetherButNeverPastACommand()
+    {
+        var started = Gate();
+        var release = Gate();
+        var groups = new List<string>();
+        SerialCommandQueue<string, int, string> queue = null!;
+        queue = new((code, _) => code, (writes, _) =>
+        {
+            groups.Add(string.Join(" ", writes.Select(w => $"{w.Key}={w.Value}")));
+            return Task.FromResult(writes.Select(w => queue.HasNewer(w.Key) ? "newer" : $"{w.Key} done").ToArray());
+        });
+        try
+        {
+            var blocker = queue.Enqueue(async ct => { started.SetResult(); await release.Task.WaitAsync(ct); return "ok"; }, Budget);
+            await started.Task.WaitAsync(Budget);
+            Assert.IsFalse(queue.HasNewer("a"));
+            var a1 = queue.EnqueueLatest("a", 1, Budget);
+            Assert.IsTrue(queue.HasNewer("a"));
+            var b1 = queue.EnqueueLatest("b", 1, Budget);
+            var command = queue.Enqueue(_ => { groups.Add("command"); return Task.FromResult("ok"); }, Budget);
+            var a2 = queue.EnqueueLatest("a", 2, Budget);
+            using var gone = new CancellationTokenSource();
+            var b2 = queue.EnqueueLatest("b", 2, Budget, gone.Token);
+            gone.Cancel(); // This caller gave up, so the value will never be written.
+            var a3 = queue.EnqueueLatest("a", 3, Budget);
+            release.SetResult();
+            await Task.WhenAll(blocker, a1, b1, command, a2, b2, a3).WaitAsync(Budget);
+
+            CollectionAssert.AreEqual(new[] { "a=1 b=1", "command", "a=3" }, groups);
+            Assert.AreEqual("newer", await a1);
+            Assert.AreEqual("b done", await b1);
+            Assert.AreEqual("superseded", await a2);
+            Assert.AreEqual("cancelled", await b2);
+            Assert.AreEqual("a done", await a3);
+        }
+        finally { queue.Stop(); await queue.Completion.WaitAsync(Budget); }
+    }
+
+    [TestMethod]
+    public async Task ExpiredCommandBetweenTwoValues_LeavesOnlyTheLaterOne()
+    {
+        var queue = CreateQueue();
+        var started = Gate();
+        var release = Gate();
+        var writes = new List<string>();
+        Task<string> Write(string value) { writes.Add(value); return Task.FromResult("ok"); }
+        try
+        {
+            var blocker = queue.Enqueue(async ct => { started.SetResult(); await release.Task.WaitAsync(ct); return "ok"; }, Budget);
+            await started.Task.WaitAsync(Budget);
+            var first = queue.EnqueueLatest("a", _ => Write("first"), Budget);
+            Assert.AreEqual("timeout", await queue.Enqueue(_ => Write("never"), TimeSpan.Zero));
+            var second = queue.EnqueueLatest("a", _ => Write("second"), Budget);
+            release.SetResult();
+            await Task.WhenAll(blocker, first, second).WaitAsync(Budget);
+            Assert.AreEqual("superseded", await first);
+            Assert.AreEqual("ok", await second);
+            CollectionAssert.AreEqual(new[] { "second" }, writes);
+        }
+        finally { queue.Stop(); await queue.Completion.WaitAsync(Budget); }
+    }
+
+    [TestMethod]
+    public async Task FailedGroup_FailsEveryWriteInIt()
+    {
+        var release = Gate();
+        var queue = new SerialCommandQueue<string, int, string>((code, ex) => $"{code} {ex?.Message}", (_, _) => throw new InvalidOperationException("broken"));
+        try
+        {
+            var blocker = queue.Enqueue(async ct => { await release.Task.WaitAsync(ct); return "ok"; }, Budget);
+            var writes = new[] { queue.EnqueueLatest("a", 1, Budget), queue.EnqueueLatest("b", 1, Budget) };
+            release.SetResult();
+            foreach (var result in await Task.WhenAll(writes).WaitAsync(Budget)) Assert.AreEqual("error broken", result);
+            Assert.AreEqual("ok", await queue.Enqueue(_ => Task.FromResult("ok"), Budget).WaitAsync(Budget));
+        }
+        finally { queue.Stop(); await queue.Completion.WaitAsync(Budget); }
+    }
+
+    [TestMethod]
+    public async Task FullQueue_RefusesNewCommandsUntilThereIsRoom()
+    {
+        var queue = CreateQueue();
+        int max = SerialCommandQueue<string, Func<CancellationToken, Task<string>>, string>.MaxPending;
+        var started = Gate();
+        var release = Gate();
+        using var gone = new CancellationTokenSource();
+        int ran = 0;
+        Task<string> Run(CancellationToken _) { ran++; return Task.FromResult("ok"); }
+        try
+        {
+            var blocker = queue.Enqueue(async ct => { started.SetResult(); await release.Task.WaitAsync(ct); return "ok"; }, Budget);
+            await started.Task.WaitAsync(Budget);
+            var value = queue.EnqueueLatest("a", Run, Budget);
+            var kept = Enumerable.Range(0, max - 11).Select(_ => queue.Enqueue(Run, Budget)).ToArray();
+            var abandoned = Enumerable.Range(0, 9).Select(_ => queue.Enqueue(Run, Budget, gone.Token)).ToArray();
+            var last = queue.EnqueueLatest("b", Run, Budget);
+            Assert.AreEqual(max, queue.PendingCount);
+
+            Assert.AreEqual("busy", await queue.Enqueue(Run, Budget).WaitAsync(Budget));
+            Assert.AreEqual("busy", await queue.EnqueueLatest("c", Run, Budget).WaitAsync(Budget));
+            Assert.AreEqual(max, queue.PendingCount);
+
+            gone.Cancel(); // For example, the Panel has been closed.
+            var fits = queue.Enqueue(Run, Budget);
+            Assert.AreEqual(max - 8, queue.PendingCount);
+            release.SetResult();
+            var results = await Task.WhenAll([value, .. kept, last, fits]).WaitAsync(Budget);
+            Assert.IsTrue(results.All(r => r == "ok"));
+            Assert.AreEqual(max - 11 + 3, ran);
+            foreach (var command in abandoned) Assert.AreEqual("cancelled", await command);
         }
         finally { queue.Stop(); await queue.Completion.WaitAsync(Budget); }
     }

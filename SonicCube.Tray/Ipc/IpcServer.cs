@@ -109,6 +109,7 @@ public sealed class IpcServer
         if (lifetime is not null) { lifetime.Cancel(); conn.Disconnected -= lifetime.Cancel; lifetime.Dispose(); }
         _clientSubscribed = false;
         conn.Dispose();
+        if (conn.Overflowed) Logging.Logger.Warn("IPC", "Panel 长时间未读取消息,已关闭连接");
         Logging.Logger.Info("IPC", "Panel 已断开");
         _modeManager.NotifyPanelClosed();
     }

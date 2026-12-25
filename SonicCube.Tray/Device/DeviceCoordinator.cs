@@ -27,7 +27,15 @@ public enum ConnectionState
 public sealed class DeviceCoordinator
 {
     private readonly object _sync = new();
-    private readonly SerialCommandQueue<(uint Address, int Module, int Parameter), CommandResult> _commands;
+    private readonly SerialCommandQueue<FloatTarget, FloatWrite, CommandResult> _commands;
+
+    /// <summary>What a float value belongs to: an address, or one parameter of an effect module.</summary>
+    private readonly record struct FloatTarget(uint Address, int Module = -1, int Parameter = -1)
+    {
+        public static FloatTarget Fx(int module, int parameter) => new(CommandAddress.FxParameter, module, parameter);
+    }
+
+    private readonly record struct FloatWrite(float Value, ActionSource Source, long RequestedAt);
 
     private DeviceSession? _session;
     private ConnectionState _state = ConnectionState.Disconnected;
@@ -147,7 +155,7 @@ public sealed class DeviceCoordinator
         {
             if (ex is not null) Logging.Logger.Error("Cmd", $"命令异常: {ex.Message}");
             return CommandResult.Fail(code, ex?.Message);
-        });
+        }, WriteLatestAsync);
         _commands.CommandCompleted += () => CommandCompleted?.Invoke();
     }
 
@@ -164,9 +172,17 @@ public sealed class DeviceCoordinator
     public Task<CommandResult> EnqueueAndWaitAsync(Func<CancellationToken, Task<CommandResult>> op, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
         _commands.Enqueue(op, timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
 
-    private Task<CommandResult> EnqueueLatestAsync((uint Address, int Module, int Parameter) key,
-        Func<CancellationToken, Task<CommandResult>> op, TimeSpan timeout, CancellationToken cancellationToken) =>
-        _commands.EnqueueLatest(key, op, timeout, cancellationToken);
+    /// <summary>
+    /// Queues a command that needs the device. It connects if necessary, see <see cref="RunOnDeviceAsync"/>.
+    /// </summary>
+    /// <param name="command">Receives true when it is being repeated on a new connection.</param>
+    private Task<CommandResult> EnqueueOnDeviceAsync(ActionSource source, Func<bool, CancellationToken, Task<CommandResult>> command,
+        TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        long requestedAt = Stopwatch.GetTimestamp();
+        return EnqueueAndWaitAsync(ct => RunOnDeviceAsync(source, requestedAt, repeated => command(repeated, ct), ct), timeout, cancellationToken);
+    }
+
     /// <summary>每条命令完成后触发(用于重置空闲计时)。</summary>
     public event Action? CommandCompleted;
 
@@ -178,18 +194,21 @@ public sealed class DeviceCoordinator
     /// </summary>
     public Task<CommandResult> EnsureConnectedAsync(ActionSource source, TimeSpan? timeout = null)
     {
+        long requestedAt = Stopwatch.GetTimestamp();
         return EnqueueAndWaitAsync(async ct =>
         {
             if (IsConnected && _session is { } session && await IsWorkingAsync(session, ct).ConfigureAwait(false))
                 return CommandResult.Ok();
-            return await ConnectCoreAsync(source, ct).ConfigureAwait(false);
-        }, timeout ?? TimeSpan.FromSeconds(15));
+            return await ConnectCoreAsync(source, requestedAt, ct).ConfigureAwait(false);
+        }, timeout);
     }
 
     // Levels arrive about every 87 ms, so a longer silence is a reason to ask the device for an answer.
     private static readonly TimeSpan QuietLimit = TimeSpan.FromSeconds(1);
-    // A device that has not answered anything for this long is not just busy.
-    private static readonly TimeSpan UnansweredLimit = TimeSpan.FromSeconds(5);
+    // A device that sends nothing at all for this long, not even levels, while a command keeps asking is not just busy.
+    private static readonly TimeSpan UnansweredLimit = TimeSpan.FromSeconds(1.5);
+    // When the device last left a new connection unanswered. Only used on the command queue.
+    private long _connectUnansweredAt = long.MinValue;
 
     /// <summary>
     /// Checks a connection that has gone quiet and closes it if it is dead. When the device drops out and returns
@@ -224,9 +243,13 @@ public sealed class DeviceCoordinator
         ConnectionLost?.Invoke(epoch);
     }
 
-    private async Task<CommandResult> ConnectCoreAsync(ActionSource source, CancellationToken ct)
+    /// <param name="requestedAt">When the command was given, as a Stopwatch timestamp.</param>
+    private async Task<CommandResult> ConnectCoreAsync(ActionSource source, long requestedAt, CancellationToken ct)
     {
         if (IsConnected && _session != null) return CommandResult.Ok();
+        // Commands that were already waiting during that attempt have their answer. If each of them
+        // waited for the device again, the time would add up.
+        if (requestedAt <= _connectUnansweredAt) return CommandResult.Fail("timeout", "等待期间的连接尝试已超时");
         SetState(ConnectionState.Connecting);
         bool opened = false;
         try
@@ -261,6 +284,8 @@ public sealed class DeviceCoordinator
         }
         catch (OperationCanceledException)
         {
+            if (opened && !ct.IsCancellationRequested) _connectUnansweredAt = Stopwatch.GetTimestamp();
+            Logging.Logger.Warn("Device", "连接/握手超时");
             DisposeSession();
             SetState(ConnectionState.Disconnected);
             return CommandResult.Fail("timeout", "连接/握手超时");
@@ -414,12 +439,13 @@ public sealed class DeviceCoordinator
 
     private Task<CommandResult> ChangeSwitchAsync(QuickSwitch sw, int? target, ActionSource source, TimeSpan? timeout, CancellationToken cancellationToken)
     {
+        long requestedAt = Stopwatch.GetTimestamp();
         return EnqueueAndWaitAsync(async ct =>
         {
             Logging.Logger.Info("Cmd", $"Toggle {sw} 开始 (source={source}, connected={IsConnected}, target={target?.ToString() ?? "toggle"})");
             var (address, name) = Describe(sw);
             if (address == 0) return CommandResult.Fail("unknown", "未知开关");
-            return await RunOnDeviceAsync(source, repeated =>
+            return await RunOnDeviceAsync(source, requestedAt, repeated =>
             {
                 // Decided only once: if this is repeated on a new connection, the device may have changed
                 // meanwhile, but the click still means the opposite of what the user saw.
@@ -435,12 +461,13 @@ public sealed class DeviceCoordinator
     /// Connects if necessary and runs a command from the queue. If the connection turns out to be dead, a new one is
     /// opened and the command is repeated once, except for automatic actions: a new connection gets its own.
     /// </summary>
+    /// <param name="requestedAt">When the command was given, as a Stopwatch timestamp.</param>
     /// <param name="command">Receives true when it is being repeated.</param>
-    private async Task<CommandResult> RunOnDeviceAsync(ActionSource source, Func<bool, Task<CommandResult>> command, CancellationToken ct)
+    private async Task<CommandResult> RunOnDeviceAsync(ActionSource source, long requestedAt, Func<bool, Task<CommandResult>> command, CancellationToken ct)
     {
         for (bool repeated = false; ; repeated = true)
         {
-            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
+            var c = await EnsureConnectedInternalAsync(source, requestedAt, ct).ConfigureAwait(false);
             if (!c.Success) return c;
             var session = _session!;
             long started = Stopwatch.GetTimestamp();
@@ -473,10 +500,10 @@ public sealed class DeviceCoordinator
 
     private static bool IsAutomatic(ActionSource source) => source is ActionSource.Startup or ActionSource.DeviceReconnect;
 
-    private Task<CommandResult> EnsureConnectedInternalAsync(ActionSource source, CancellationToken ct) =>
+    private Task<CommandResult> EnsureConnectedInternalAsync(ActionSource source, long requestedAt, CancellationToken ct) =>
         IsConnected && _session != null
             ? Task.FromResult(CommandResult.Ok())
-            : ConnectCoreAsync(source, ct);
+            : ConnectCoreAsync(source, requestedAt, ct);
 
     private static (uint Address, string Name) Describe(QuickSwitch sw) => sw switch
     {
@@ -515,46 +542,53 @@ public sealed class DeviceCoordinator
         // The connection may have died right after MONO was written, leaving PHASE unfinished.
         else if (!repeated) return CommandResult.Ok();
 
-        // PHASE 联动(float,设备不回确认包且偶发丢包):逐通道发送→读回,不一致重发。
-        float p0 = target == 1 ? 0f : -50f;
-        float p1 = target == 1 ? 0f : 50f;
-        var r0 = await WriteFloatVerifiedAsync(CommandAddress.WithLocation(CommandAddress.Phase, 0), p0, ct).ConfigureAwait(false);
-        var r1 = await WriteFloatVerifiedAsync(CommandAddress.WithLocation(CommandAddress.Phase, 1), p1, ct).ConfigureAwait(false);
-        if (!r0.Success || !r1.Success)
-            return CommandResult.Fail("verify", $"PHASE 联动失败(ch0={r0.ErrorCode}, ch1={r1.ErrorCode})");
+        // PHASE 联动(float,设备不回确认包且偶发丢包):两通道发送→读回一次,不一致重发。
+        var results = await WriteFloatsAsync(
+        [
+            (new(CommandAddress.WithLocation(CommandAddress.Phase, 0)), target == 1 ? 0f : -50f),
+            (new(CommandAddress.WithLocation(CommandAddress.Phase, 1)), target == 1 ? 0f : 50f),
+        ], null, ct).ConfigureAwait(false);
+        if (!results.All(r => r.Success))
+            return CommandResult.Fail("verify", $"PHASE 联动失败(ch0={results[0].ErrorCode}, ch1={results[1].ErrorCode})");
         return CommandResult.Ok();
     }
 
     // ── 通用参数写入(供 IPC set_parameter)─────────────────
 
+    // How often a value is sent before the command fails. Each try after the first follows a look at the device.
+    private const int WriteAttempts = 3;
+
     /// <summary>
     /// 写 int 并验证。设备对「无变化的写入」可能不回包,电平洪峰期回包也可能迟到;
     /// 超时后读回当前值兜底验证,避免假超时(见需求 7.3:发送完成不代表成功,但已正确的值不应报错)。
     /// </summary>
-    private async Task<CommandResult> WriteIntVerifiedAsync(uint fullAddress, int value, CancellationToken ct)
+    private Task<CommandResult> WriteIntVerifiedAsync(uint fullAddress, int value, CancellationToken ct) =>
+        WriteConfirmedAsync(fullAddress, value, (fullAddress & 0xFF) == 0x11 ? CommandAddress.Global : CommandAddress.Preset,
+            () => ReadCurrentInt(fullAddress) == value, ct);
+
+    /// <param name="page">Contains the value. Reading it also updates the state that isApplied looks at.</param>
+    private async Task<CommandResult> WriteConfirmedAsync(uint fullAddress, int value, uint page, Func<bool> isApplied, CancellationToken ct)
     {
         var s = _session!;
-        try
+        for (int attempt = 0; attempt < WriteAttempts; attempt++)
         {
-            await s.SetIntAsync(fullAddress, value, ct).ConfigureAwait(false);
-            return CommandResult.Ok();
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // The write may have been applied even though its reply was lost. The cache was not
-            // updated either, so read the containing page from the device before deciding.
-            if (ReadCurrentInt(fullAddress) != int.MinValue) // MinValue: the address has no readable state
+            try
             {
-                uint page = (fullAddress & 0xFF) == 0x11 ? CommandAddress.Global : CommandAddress.Preset;
-                try { await s.RequestAsync(page, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    return CommandResult.Fail("timeout", "设备未确认写入且读回超时");
-                }
-                if (ReadCurrentInt(fullAddress) == value) return CommandResult.Ok();
+                await s.SetIntAsync(fullAddress, value, ct).ConfigureAwait(false);
+                return CommandResult.Ok();
             }
-            return CommandResult.Fail("timeout", "设备未确认写入");
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+
+            // The write may have been applied even though its reply was lost. The cache was not
+            // updated either, so read the containing page from the device before sending it again.
+            try { await s.RequestAsync(page, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return CommandResult.Fail("timeout", "设备未确认写入且读回超时");
+            }
+            if (isApplied()) return CommandResult.Ok();
         }
+        return CommandResult.Fail("timeout", "设备未确认写入");
     }
 
     // Read-back tolerance must stay below one control step, or a lost small change looks applied.
@@ -563,32 +597,74 @@ public sealed class DeviceCoordinator
     private const float FineTolerance = 0.005f;
     private const int GlobalEqQParameter = 3;
 
-    private static float FxTolerance(int module, int paramIndex) =>
-        module == FxCatalog.ModuleGraphEq && paramIndex == GlobalEqQParameter ? FineTolerance : DefaultTolerance;
+    private static float Tolerance(FloatTarget target) =>
+        CommandAddress.TypeOf(target.Address) == CommandAddress.Send
+            || target is { Module: FxCatalog.ModuleGraphEq, Parameter: GlobalEqQParameter } ? FineTolerance : DefaultTolerance;
 
-    private async Task<CommandResult> WriteFloatVerifiedAsync(uint fullAddress, float value, CancellationToken ct)
+    /// <summary>
+    /// 写 float 并验证(PHASE/SEND/VOLPOT/FX 参数):设备不回确认包且偶发丢包,因此发送→读回,不一致重发。
+    /// All values are read back with a single request for the preset, and only those that did not arrive are sent again.
+    /// </summary>
+    /// <param name="hasNewer">Tells whether another value is already waiting for the same target. Then this one is not checked.</param>
+    private async Task<CommandResult[]> WriteFloatsAsync(IReadOnlyList<(FloatTarget Target, float Value)> writes,
+        Func<FloatTarget, bool>? hasNewer, CancellationToken ct)
     {
         var s = _session!;
-        float tolerance = CommandAddress.TypeOf(fullAddress) == CommandAddress.Send ? FineTolerance : DefaultTolerance;
-        // float 参数(PHASE/SEND/VOLPOT)设备不回确认包且偶发丢包:发送→读回,不一致重发,最多 3 次。
-        for (int attempt = 0; attempt < 3; attempt++)
+        var results = new CommandResult[writes.Count];
+        var open = Enumerable.Range(0, writes.Count).ToList();
+        for (int attempt = 0; attempt < WriteAttempts; attempt++)
         {
-            await s.SendFloatNoConfirmAsync(fullAddress, value, ct).ConfigureAwait(false);
-            await Task.Delay(70, ct).ConfigureAwait(false); // 留设备应用时间
-            try
+            for (int i = 0; i < open.Count; i++)
             {
-                await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); // 读回刷新缓存
+                if (i > 0) await Task.Delay(20, ct).ConfigureAwait(false);
+                var (target, value) = writes[open[i]];
+                await (target.Address == CommandAddress.FxParameter
+                    ? s.SendFxParameterNoConfirmAsync(target.Module, target.Parameter, value, ct)
+                    : s.SendFloatNoConfirmAsync(target.Address, value, ct)).ConfigureAwait(false);
             }
+            await Task.Delay(70, ct).ConfigureAwait(false); // 留设备应用时间
+
+            // While a control is being dragged, only its last value has to be right.
+            open.RemoveAll(i =>
+            {
+                if (hasNewer?.Invoke(writes[i].Target) != true) return false;
+                results[i] = CommandResult.Fail("superseded", null);
+                return true;
+            });
+            if (open.Count == 0) return results;
+
+            try { await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); } // 读回刷新缓存
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                if (attempt == 2) return CommandResult.Fail("timeout", "读回验证超时");
-                continue;
+                // The request has been repeated already. Starting all over would only hold up the next commands.
+                foreach (int i in open) results[i] = CommandResult.Fail("timeout", "读回验证超时");
+                return results;
             }
-            float cur = ReadCurrentFloat(fullAddress);
-            if (Math.Abs(cur - value) < tolerance) return CommandResult.Ok();
+            open.RemoveAll(i =>
+            {
+                if (!(Math.Abs(ReadCurrentFloat(writes[i].Target) - writes[i].Value) < Tolerance(writes[i].Target))) return false;
+                results[i] = CommandResult.Ok();
+                return true;
+            });
+            if (open.Count == 0) return results;
         }
-        float final = ReadCurrentFloat(fullAddress);
-        return CommandResult.Fail("verify", $"读回值 {final:0.000} 与目标 {value:0.000} 不符");
+        foreach (int i in open)
+            results[i] = CommandResult.Fail("verify", $"读回值 {ReadCurrentFloat(writes[i].Target):0.000} 与目标 {writes[i].Value:0.000} 不符");
+        return results;
+    }
+
+    /// <summary>Carries out the float writes that have been waiting in a row. Called by the command queue.</summary>
+    private async Task<CommandResult[]> WriteLatestAsync(IReadOnlyList<KeyValuePair<FloatTarget, FloatWrite>> writes, CancellationToken ct)
+    {
+        CommandResult[]? results = null;
+        var values = writes.Select(w => (w.Key, w.Value.Value)).ToArray();
+        var overall = await RunOnDeviceAsync(writes[^1].Value.Source, writes.Max(w => w.Value.RequestedAt), async _ =>
+        {
+            results = await WriteFloatsAsync(values, _commands.HasNewer, ct).ConfigureAwait(false);
+            return results.FirstOrDefault(r => !r.Success, CommandResult.Ok());
+        }, ct).ConfigureAwait(false);
+        if (results is null) Array.Fill(results = new CommandResult[writes.Count], overall);
+        return results;
     }
 
     private int ReadCurrentInt(uint fullAddress)
@@ -617,22 +693,23 @@ public sealed class DeviceCoordinator
         };
     }
 
-    private float ReadCurrentFloat(uint fullAddress)
+    private float ReadCurrentFloat(FloatTarget target)
     {
         var s = _session!;
-        uint type = CommandAddress.TypeOf(fullAddress);
-        int loc = CommandAddress.LocationOf(fullAddress);
+        uint type = CommandAddress.TypeOf(target.Address);
+        int loc = CommandAddress.LocationOf(target.Address);
         return type switch
         {
             CommandAddress.VolumePot => loc < 4 ? s.Preset.VolPot[loc] : float.NaN,
             CommandAddress.Phase => loc < 2 ? s.Preset.Phase[loc] : float.NaN,
             CommandAddress.Send => loc < 2 ? s.Preset.Send[loc] : float.NaN,
+            CommandAddress.FxParameter => s.Preset.GetFxPara(target.Module, target.Parameter),
             _ => float.NaN,
         };
     }
 
     public Task<CommandResult> SetParameterAsync(uint fullAddress, int value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueAndWaitAsync(ct => RunOnDeviceAsync(source, async _ =>
+        EnqueueOnDeviceAsync(source, async (_, ct) =>
         {
             // An automatic action must not undo what the user has chosen since the device came online.
             // Checked here, on the command queue, so that a click queued before it always counts.
@@ -645,7 +722,7 @@ public sealed class DeviceCoordinator
             if (fullAddress == CommandAddress.CommandReset)
                 return await ResetPresetAsync(ct).ConfigureAwait(false);
             return await WriteIntVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);
-        }, ct), timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+        }, timeout, cancellationToken);
 
     /// <summary>
     /// Resets the device. Unlike other writes, this command carries no data. An answer would not contain the
@@ -657,26 +734,33 @@ public sealed class DeviceCoordinator
         try
         {
             byte[] before = await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false);
-            bool confirmed = true;
-            try { await s.SetAsync(CommandAddress.CommandReset, [], ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { confirmed = false; }
-
-            // How long the device needs is not known: wait up to a second for the first change, and then
-            // until two answers in a row are the same.
-            byte[] after = before;
-            for (int read = 0; read < 5; read++)
+            // Without a confirmation, changed values still show that the reset has worked. If nothing has
+            // changed either, the command may have been lost.
+            bool done = false;
+            for (int attempt = 0; attempt < 2 && !done; attempt++)
             {
-                await Task.Delay(200, ct).ConfigureAwait(false);
-                byte[] current = await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false);
-                bool settled = current.AsSpan().SequenceEqual(after) && !current.AsSpan().SequenceEqual(before);
-                after = current;
-                if (settled) break;
+                try
+                {
+                    await s.SetAsync(CommandAddress.CommandReset, [], ct).ConfigureAwait(false);
+                    done = true;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+
+                // How long the device needs is not known: wait up to a second for the first change, and then
+                // until two answers in a row are the same.
+                byte[] after = before;
+                for (int read = 0; read < 5; read++)
+                {
+                    await Task.Delay(200, ct).ConfigureAwait(false);
+                    byte[] current = await s.RequestAsync(CommandAddress.Preset, ct, patient: true).ConfigureAwait(false);
+                    bool settled = current.AsSpan().SequenceEqual(after) && !current.AsSpan().SequenceEqual(before);
+                    after = current;
+                    if (settled) break;
+                }
+                done |= !after.AsSpan().SequenceEqual(before);
             }
             await s.RequestAsync(CommandAddress.Global, ct).ConfigureAwait(false);
-
-            // Without a confirmation, changed values still show that the reset has worked.
-            if (confirmed || !after.AsSpan().SequenceEqual(before)) return CommandResult.Ok();
-            return CommandResult.Fail("timeout", "设备未确认重置");
+            return done ? CommandResult.Ok() : CommandResult.Fail("timeout", "设备未确认重置");
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -695,63 +779,32 @@ public sealed class DeviceCoordinator
         if ((uint)module >= (uint)PresetState.ModuleCount)
             return CommandResult.Fail("bad_param", $"模块号越界: {module}");
         uint addr = CommandAddress.WithLocation(CommandAddress.FxModuleEnable, module);
-        try
-        {
-            await s.SetIntAsync(addr, value, ct).ConfigureAwait(false);
-            s.SetModuleEnabled(module, value != 0);
-            DeviceMessage?.Invoke(addr, []); // 让 IPC 端用合并后的位图重发快照
-            return CommandResult.Ok();
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            try { await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                return CommandResult.Fail("timeout", "设备未确认写入且读回超时");
-            }
-            // 整包读回已刷新位图,按目标位核实
-            return s.Preset.IsModuleEnabled(module) == (value != 0)
-                ? CommandResult.Ok()
-                : CommandResult.Fail("timeout", "设备未确认写入");
-        }
+        // 整包读回会刷新位图,按目标位核实
+        var result = await WriteConfirmedAsync(addr, value, CommandAddress.Preset,
+            () => s.Preset.IsModuleEnabled(module) == (value != 0), ct).ConfigureAwait(false);
+        if (!result.Success) return result;
+        s.SetModuleEnabled(module, value != 0);
+        DeviceMessage?.Invoke(addr, []); // 让 IPC 端用合并后的位图重发快照
+        return result;
     }
 
     public Task<CommandResult> SetParameterFloatAsync(uint fullAddress, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueLatestAsync((fullAddress, -1, -1), ct =>
-            RunOnDeviceAsync(source, _ => WriteFloatVerifiedAsync(fullAddress, value, ct), ct),
-            timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+        EnqueueFloatAsync(new(fullAddress), value, source, timeout, cancellationToken);
 
     public Task<CommandResult> SetFxParameterAsync(int module, int paramIndex, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueLatestAsync((0, module, paramIndex), ct => RunOnDeviceAsync(source, async _ =>
-        {
-            var s = _session!;
-            float tolerance = FxTolerance(module, paramIndex);
-            // FX 参数(float)设备不回确认包且偶发丢包:发送→读回,不一致重发,最多 3 次。
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                await s.SendFxParameterNoConfirmAsync(module, paramIndex, value, ct).ConfigureAwait(false);
-                await Task.Delay(70, ct).ConfigureAwait(false);
-                try { await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    if (attempt == 2) return CommandResult.Fail("timeout", "FX 参数读回超时");
-                    continue;
-                }
-                float cur = s.Preset.GetFxPara(module, paramIndex);
-                if (Math.Abs(cur - value) < tolerance) return CommandResult.Ok();
-            }
-            float final = s.Preset.GetFxPara(module, paramIndex);
-            return CommandResult.Fail("verify", $"FX 参数读回值 {final:0.000} 与目标 {value:0.000} 不符");
-        }, ct), timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
+        EnqueueFloatAsync(FloatTarget.Fx(module, paramIndex), value, source, timeout, cancellationToken);
+
+    private Task<CommandResult> EnqueueFloatAsync(FloatTarget target, float value, ActionSource source, TimeSpan? timeout, CancellationToken cancellationToken) =>
+        _commands.EnqueueLatest(target, new(value, source, Stopwatch.GetTimestamp()), timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
 
     /// <summary>
     /// 单模块重置:先关该模块开关,再把当前算法全部参数写回 FxCatalog 默认值。
     /// 模块关闭时设备仍应用参数写入(不回确认包,与 float 参数一致),故复用
-    /// SendFxParameterNoConfirmAsync + 整包读回核对全部参数,丢失的重发(最多 3 轮);参数间隔 ~20ms。
+    /// <see cref="WriteFloatsAsync"/>:整包读回核对全部参数,丢失的重发(最多 3 轮);参数间隔 ~20ms。
     /// 设备端算法不在目录(未知 fxId)时,退化为写该模块所有算法的全部参数默认值。
     /// </summary>
     public Task<CommandResult> ResetModuleAsync(int module, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueAndWaitAsync(ct => RunOnDeviceAsync(source, async _ =>
+        EnqueueOnDeviceAsync(source, async (_, ct) =>
         {
             var s = _session!;
             // Checked before anything is switched off: the device also has a module without defaults (CAB).
@@ -766,29 +819,15 @@ public sealed class DeviceCoordinator
             var defs = alg is not null ? alg.Params
                 : mod.Algorithms.SelectMany(a => a.Params).ToArray();
             // The algorithms of an unknown one share their parameter numbers, and each number holds a single value.
-            var missing = defs.GroupBy(p => p.AlgId).Select(same => same.Last()).ToList();
-            for (int attempt = 0; attempt < 3 && missing.Count > 0; attempt++)
-            {
-                foreach (var p in missing)
-                {
-                    await s.SendFxParameterNoConfirmAsync(module, p.AlgId, p.Default, ct).ConfigureAwait(false);
-                    await Task.Delay(20, ct).ConfigureAwait(false);
-                }
-                await Task.Delay(50, ct).ConfigureAwait(false); // 留设备应用时间
-                try { await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    if (attempt == 2) return CommandResult.Fail("timeout", "重置后读回超时");
-                    continue;
-                }
-                missing.RemoveAll(p => Math.Abs(s.Preset.GetFxPara(module, p.AlgId) - p.Default) < FxTolerance(module, p.AlgId));
-            }
-            if (missing.Count == 0) return CommandResult.Ok();
+            var defaults = defs.GroupBy(p => p.AlgId).Select(same => same.Last()).ToArray();
+            var results = await WriteFloatsAsync(defaults.Select(p => (FloatTarget.Fx(module, p.AlgId), p.Default)).ToArray(), null, ct).ConfigureAwait(false);
+            var missing = defaults.Where((_, i) => !results[i].Success).ToArray();
+            if (missing.Length == 0) return CommandResult.Ok();
             string detail = "未恢复默认值: " + string.Join(", ", missing.Select(p =>
                 $"{p.Name}={s.Preset.GetFxPara(module, p.AlgId):0.00} (默认 {p.Default:0.00})"));
             Logging.Logger.Warn("Cmd", $"重置 {mod.Name} 失败,{detail}");
-            return CommandResult.Fail("verify", detail);
-        }, ct), timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
+            return CommandResult.Fail(results.First(r => !r.Success).ErrorCode!, detail);
+        }, timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
 
     public void Shutdown()
     {

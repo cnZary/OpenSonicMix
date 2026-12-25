@@ -797,6 +797,220 @@ public sealed class DeviceWriteTests
         Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V);
     }
 
+    /// <summary>While a knob is dragged, the next value is always waiting already, so only the last one has to be read back.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)] // The device loses the last value once.
+    public async Task Drag_ReadsBackOnlyTheLastValue(bool loseLast)
+    {
+        using var device = new EmulatedDevice();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            int reads = device.PresetReads;
+            const int steps = 10;
+            var drag = new List<Task<CommandResult>>();
+            var allSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Move()
+            {
+                drag.Add(coordinator.SetParameterFloatAsync(CommandAddress.Send, (drag.Count + 1) / (float)steps, ActionSource.ManualPanel));
+                if (drag.Count == steps) allSent.SetResult();
+            }
+            // The knob is always moved again before the device has been given time to apply the last value.
+            device.BeforeWrite = _ =>
+            {
+                if (drag.Count < steps) Move();
+                else if (loseLast) { device.IgnoredWrites = 1; loseLast = false; }
+            };
+            int expectedReads = loseLast ? 2 : 1;
+            Move();
+            await allSent.Task.WaitAsync(Limit);
+            var results = await Task.WhenAll(drag).WaitAsync(Limit);
+            Assert.IsTrue(results[^1].Success, results[^1].ErrorDetail);
+            Assert.IsTrue(results[..^1].All(r => r.ErrorCode == "superseded"));
+            Assert.AreEqual(1f, device.Send0);
+            Assert.AreEqual(1f, coordinator.GetStateSnapshot().Send[0], "The Panel is told the final value.");
+            Assert.AreEqual(steps + expectedReads - 1, device.WriteCount, "The device gets every value, so that the sound follows.");
+            Assert.AreEqual(expectedReads, device.PresetReads - reads);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    /// <summary>Choosing an effect type sets each of its knobs.</summary>
+    [TestMethod]
+    [DataRow("nothing lost")]
+    [DataRow("one lost once")]
+    [DataRow("one never arrives")]
+    public async Task ValuesWaitingInARow_AreVerifiedTogether(string problem)
+    {
+        int lost = 0;
+        using var device = new EmulatedDevice
+        {
+            LosesParameter = index => index == 3 && problem != "nothing lost" && (++lost == 1 || problem == "one never arrives"),
+        };
+        var parameters = device.UseGlobalEqWithOtherValues();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            int reads = device.PresetReads;
+            // Stands for the write of the effect type, during which the Panel sends everything else.
+            var release = new TaskCompletionSource();
+            coordinator.Enqueue(ct => release.Task.WaitAsync(ct));
+            var writes = parameters.Select(p => coordinator.SetFxParameterAsync(FxCatalog.ModuleGraphEq, p.AlgId, p.Default, ActionSource.ManualPanel)).ToArray();
+            release.SetResult();
+            var results = await Task.WhenAll(writes).WaitAsync(Limit);
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                bool wrong = problem == "one never arrives" && parameters[i].AlgId == 3;
+                Assert.AreEqual(wrong ? "verify" : null, results[i].ErrorCode, parameters[i].Name);
+                if (!wrong) Assert.AreEqual(parameters[i].Default, device.FxParameter(FxCatalog.ModuleGraphEq, parameters[i].AlgId), parameters[i].Name);
+            }
+            int rounds = problem switch { "nothing lost" => 1, "one lost once" => 2, _ => 3 };
+            Assert.AreEqual(rounds, device.PresetReads - reads, "One look at the device checks them all.");
+            Assert.AreEqual(parameters.Length + rounds - 1, device.WriteCount, "Only a lost value is sent again.");
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task Mono_ReadsBothChannelsBackTogether()
+    {
+        using var device = new EmulatedDevice();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualTray).WaitAsync(Limit)).Success);
+            int reads = device.PresetReads;
+            Assert.IsTrue((await coordinator.SetSwitchAsync(QuickSwitch.Mono, true, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+            Assert.IsTrue((await coordinator.SetSwitchAsync(QuickSwitch.Mono, false, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+            Assert.AreEqual((-50f, 50f), (device.Phase(0), device.Phase(1)));
+            Assert.AreEqual(2, device.PresetReads - reads);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    /// <summary>With the waiting times of the real program: a device that has fallen silent must not hold up everything else.</summary>
+    [TestMethod]
+    [DataRow("fader")]
+    [DataRow("switch")]
+    [DataRow("module reset")]
+    [DataRow("full reset")]
+    public async Task SilentDevice_DoesNotBlockTheNextCommands(string command)
+    {
+        using var device = new EmulatedDevice { ResponseTimeout = new DeviceSession(new MidiDevice(new MidiLifecycleTests.FakeWinMm())).ResponseTimeout };
+        bool silent = false;
+        var coordinator = new DeviceCoordinator(() =>
+        {
+            var session = device.OpenSession();
+            if (silent) device.DropOut(silent: true);
+            return session;
+        });
+        try
+        {
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            silent = true;
+            device.DropOut(silent: true);
+            var time = System.Diagnostics.Stopwatch.StartNew();
+            var first = command switch
+            {
+                "fader" => coordinator.SetParameterFloatAsync(CommandAddress.Send, 0.5f, ActionSource.ManualPanel),
+                "switch" => coordinator.SetSwitchAsync(QuickSwitch.Efx, true, ActionSource.ManualPanel),
+                "module reset" => coordinator.ResetModuleAsync(FxCatalog.ModuleComp, ActionSource.ManualPanel),
+                _ => coordinator.SetParameterAsync(CommandAddress.CommandReset, 0, ActionSource.ManualPanel),
+            };
+            var others = Enumerable.Range(0, 6).Select(i => coordinator.SetSwitchAsync(QuickSwitch.Monitor, i % 2 == 0, ActionSource.ManualTray)).ToArray();
+
+            Assert.AreEqual("timeout", (await first.WaitAsync(Limit)).ErrorCode);
+            Assert.IsLessThan(4, time.Elapsed.TotalSeconds, "It took 10 to 15 seconds when each retry was repeated as well.");
+            // One of the others tries a new connection. The rest does not wait for the same thing again.
+            var results = await Task.WhenAll(others).WaitAsync(Limit);
+            Assert.IsTrue(results.All(r => r.ErrorCode == "timeout"));
+            Assert.IsLessThan(9, time.Elapsed.TotalSeconds);
+
+            // The device is back. A new command must not be refused because of the earlier attempt.
+            silent = false;
+            Assert.IsTrue((await coordinator.SetSwitchAsync(QuickSwitch.Efx, true, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+            Assert.AreEqual(1, device.Efx);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    [DataRow("connecting")] // It has just been plugged in.
+    [DataRow("full reset")]
+    public async Task DeviceThatNeedsAMoment_IsGivenIt(string when)
+    {
+        // Four tries, enough for any other request, take 0.8 seconds. These two allow twice as many.
+        using var device = new EmulatedDevice { ResponseTimeout = TimeSpan.FromMilliseconds(200) };
+        var coordinator = new DeviceCoordinator(() =>
+        {
+            var session = device.OpenSession();
+            if (when == "connecting") device.Pause(1100);
+            return session;
+        });
+        try
+        {
+            var connected = await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(connected.Success, connected.ErrorDetail);
+            if (when == "connecting") return;
+            device.AfterWrite = _ => device.Pause(1400);
+            var reset = await coordinator.SetParameterAsync(CommandAddress.CommandReset, 0, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(reset.Success, reset.ErrorDetail);
+            Assert.AreEqual(1, device.WriteCount, "The device was only busy; it must not be reset twice.");
+            Assert.AreEqual(1, coordinator.ConnectEpoch);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task FullReset_CommandLost_IsSentAgain()
+    {
+        using var device = new EmulatedDevice { IgnoredWrites = 1, DropWriteReplies = true };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var result = await coordinator.SetParameterAsync(CommandAddress.CommandReset, 0, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(result.Success, result.ErrorDetail);
+            Assert.AreEqual(2, device.WriteCount);
+            Assert.AreEqual(EmulatedDevice.SendAfterReset, device.Send0);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    /// <summary>The device does not answer a write that changes nothing. Such a write must not be repeated until it does.</summary>
+    [TestMethod]
+    public async Task UnchangedSwitch_IsNotSentAgainAndAgain()
+    {
+        using var device = new EmulatedDevice { ConfirmsOnlyChanges = true, Monitor = 1 };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            Assert.IsTrue((await coordinator.SetParameterAsync(CommandAddress.Monitor, 1, ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            Assert.AreEqual(1, device.WriteCount);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    [DataRow(1, null)]
+    [DataRow(2, null)]
+    [DataRow(3, "timeout")]
+    public async Task Switch_WriteLost_IsSentAgain(int timesLost, string? expected)
+    {
+        using var device = new EmulatedDevice { ConfirmsOnlyChanges = true, IgnoredWrites = timesLost };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var result = await coordinator.SetParameterAsync(CommandAddress.Monitor, 1, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.AreEqual(expected, result.ErrorCode);
+            Assert.AreEqual(expected is null ? 1 : 0, device.Monitor);
+            Assert.AreEqual(Math.Min(timesLost + 1, 3), device.WriteCount);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
     internal sealed class EmulatedDevice : IDisposable
     {
@@ -814,10 +1028,16 @@ public sealed class DeviceWriteTests
         public int WriteCount;
         public int Efx { get => Volatile.Read(ref _global[2]); set => Volatile.Write(ref _global[2], (byte)value); }
         public int Phantom48V { get => Volatile.Read(ref _global[1]); set => Volatile.Write(ref _global[1], (byte)value); }
+        public int Monitor { get => Volatile.Read(ref _global[4]); set => Volatile.Write(ref _global[4], (byte)value); }
         public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
         public float Phase(int channel) => BitConverter.ToSingle(_preset, PhaseOffset + channel * 4);
         public int Mono => _preset[MonoOffset];
         public float FxParameter(int module, int index) => BitConverter.ToSingle(_preset, FxOffset + (module * PresetState.ParamsPerModule + index) * 4);
+
+        /// <summary>How often the whole preset has been requested.</summary>
+        public int PresetReads;
+        /// <summary>The real device does not answer a write that changes nothing.</summary>
+        public bool ConfirmsOnlyChanges;
 
         /// <summary>Whether the write of the effect parameter with this number is lost.</summary>
         public Func<int, bool>? LosesParameter;
@@ -860,6 +1080,13 @@ public sealed class DeviceWriteTests
             else _connection!.Dead = true;
         }
 
+        /// <summary>The device does not answer for a moment, but the connection stays good.</summary>
+        public void Pause(int milliseconds)
+        {
+            DropOut(silent: true);
+            _ = Task.Delay(milliseconds).ContinueWith(_ => _ignored = null);
+        }
+
         public void TurnEverythingOff()
         {
             Array.Clear(_global);
@@ -889,6 +1116,7 @@ public sealed class DeviceWriteTests
                 parser.Feed(frame, messages);
                 foreach (var (address, data) in messages)
                 {
+                    if (frame[8] == (byte)FrameFlag.Request && address == CommandAddress.Preset) PresetReads++;
                     byte[]? reply = frame[8] == (byte)FrameFlag.Set ? Write(api, address, data) : address switch
                     {
                         CommandAddress.Preset => _preset,
@@ -909,7 +1137,9 @@ public sealed class DeviceWriteTests
         {
             BeforeWrite?.Invoke(address);
             if (api.Dead) return null;
+            var before = (Preset: _preset.ToArray(), Global: _global.ToArray());
             byte[]? reply = Apply(address, data);
+            if (ConfirmsOnlyChanges && before.Preset.AsSpan().SequenceEqual(_preset) && before.Global.AsSpan().SequenceEqual(_global)) reply = null;
             AfterWrite?.Invoke(address);
             return api.Dead ? null : reply;
         }

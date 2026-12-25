@@ -127,6 +127,48 @@ public sealed class PipeConnectionTests
     }
 
     [TestMethod]
+    public async Task PeerThatStopsReading_IsDisconnectedOnceTheQueueIsFull()
+    {
+        string name = "soniccube-pipe-test-" + Guid.NewGuid().ToString("N");
+        using var serverStream = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1024, 1024);
+        using var clientStream = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var accept = serverStream.WaitForConnectionAsync();
+        await clientStream.ConnectAsync(3000);
+        await accept;
+        using var server = new PipeConnection(serverStream);
+        server.StartReadLoop();
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Disconnected += () => disconnected.TrySetResult();
+        var blocked = server.SendAsync(new IpcMessage { Type = "blocked", ErrorDetail = new string('x', 60000) });
+        await Task.Delay(100);
+
+        for (int i = 0; i < PipeConnection.MaxQueuedMessages; i++) server.Post(new IpcMessage { Type = "state" });
+        // Levels are not worth a connection, and an unanswered request can simply fail.
+        for (int i = 0; i < 100; i++) server.Post(new IpcMessage { Type = IpcMessageType.MeterUpdate, Meters = [i] });
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await server.SendAsync(new IpcMessage { Type = "reply" }).WaitAsync(TimeSpan.FromSeconds(3)));
+        await Task.Delay(100);
+        Assert.IsTrue(server.IsConnected);
+        Assert.IsFalse(server.Overflowed);
+
+        // Without this one, the other side would show an old state for good.
+        int closedBy = 0;
+        server.Disconnected += () => Volatile.Write(ref closedBy, Environment.CurrentManagedThreadId);
+        var posting = new Thread(() =>
+        {
+            server.Post(new IpcMessage { Type = "state" });
+            Thread.Sleep(200); // Keeps this thread and its number in use.
+        });
+        posting.Start();
+        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        posting.Join();
+        Assert.AreNotEqual(posting.ManagedThreadId, Volatile.Read(ref closedBy), "The sender may hold a lock that a subscriber needs.");
+        Assert.IsTrue(server.Overflowed);
+        Assert.IsFalse(server.IsConnected);
+        await Assert.ThrowsAsync<Exception>(async () => await blocked.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [TestMethod]
     public async Task UnserializableMessageFailsAloneAndKeepsConnectionOpen()
     {
         string name = "soniccube-pipe-test-" + Guid.NewGuid().ToString("N");
