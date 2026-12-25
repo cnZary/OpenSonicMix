@@ -271,6 +271,36 @@ public sealed class MidiLifecycleTests
     }
 
     [TestMethod]
+    public async Task Session_DamagedMessages_DoNotAffectTheirNeighbours()
+    {
+        var api = new FakeWinMm();
+        using var device = Open(api);
+        using var session = new DeviceSession(device);
+        var messages = Channel.CreateUnbounded<uint>();
+        var errors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        session.MessageReceived += (address, _) => messages.Writer.TryWrite(address);
+        device.ReceiveError += errors.Enqueue;
+        async Task ExpectAsync(uint address) =>
+            Assert.AreEqual(address, await messages.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2)));
+        byte[] On(uint address) => SysExFrame.Encode(address, FrameFlag.Set, Payload.Int32(1))[0];
+
+        // All three in one driver buffer; the middle one claims far more data than it has.
+        var payload = SysExFrame.BuildMessagePayload(CommandAddress.MasterMute, Payload.Int32(1));
+        Payload.Int32(int.MaxValue).CopyTo(payload, 4);
+        api.Deliver([.. On(CommandAddress.Efx), .. SysExFrame.EncodeSingleFrame(FrameFlag.Set, payload.Length, 0, payload), .. On(CommandAddress.OnAir)]);
+        await ExpectAsync(CommandAddress.Efx);
+        await ExpectAsync(CommandAddress.OnAir);
+
+        api.Deliver(On(CommandAddress.MasterMute)[..20]);
+        api.Deliver(On(CommandAddress.Monitor));
+        await ExpectAsync(CommandAddress.Monitor);
+
+        var state = session.GetStateSnapshot(true);
+        CollectionAssert.AreEqual(new[] { 1, 1, 1, 0 }, new[] { state.Efx, state.OnAir, state.Monitor, state.MasterMute });
+        Assert.IsEmpty(errors);
+    }
+
+    [TestMethod]
     public async Task Session_CloseOnFinalHandshakeReply_DoesNotRestoreConnectedState()
     {
         var api = new FakeWinMm { CompleteDuringSend = true };

@@ -138,4 +138,93 @@ public sealed class FrameTests
         Assert.HasCount(1, done);
         CollectionAssert.AreEqual(data, done[0].Item2);
     }
+
+    [TestMethod]
+    public void Parser_CutOffFrame_KeepsTheNextMessage()
+    {
+        var cutOff = SysExFrame.Encode(CommandAddress.Efx, FrameFlag.Set, Payload.Int32(1))[0];
+        var next = SysExFrame.Encode(CommandAddress.Monitor, FrameFlag.Set, Payload.Int32(7))[0];
+        for (int kept = 1; kept < cutOff.Length; kept++)
+        {
+            var parser = new SysExFrame.Parser();
+            var done = new List<(uint, byte[])>();
+            parser.Feed(cutOff.AsSpan(0, kept), done);
+            parser.Feed(next, done);
+            Assert.HasCount(1, done, $"Cut off after {kept} bytes.");
+            Assert.AreEqual(CommandAddress.Monitor, done[0].Item1);
+            Assert.AreEqual(7, Payload.ReadInt32(done[0].Item2));
+        }
+    }
+
+    [TestMethod]
+    public void Parser_CutOffFirstChunk_DoesNotJoinTheRestToAnOlderMessage()
+    {
+        var older = SysExFrame.Encode(CommandAddress.Preset, FrameFlag.Set, Enumerable.Repeat((byte)0x11, 468).ToArray());
+        var data = Enumerable.Repeat((byte)0x22, 468).ToArray();
+        var newer = SysExFrame.Encode(CommandAddress.Preset, FrameFlag.Set, data);
+        for (int kept = 1; kept < newer[0].Length; kept++)
+        {
+            var parser = new SysExFrame.Parser();
+            var done = new List<(uint, byte[])>();
+            // Only the first chunk of the older message arrives, then the newer one loses the end of its own.
+            parser.Feed(older[0], done);
+            parser.Feed(newer[0].AsSpan(0, kept), done);
+            parser.Feed(newer[1], done);
+            parser.Feed(newer[2], done);
+            Assert.IsEmpty(done, $"Cut off after {kept} bytes.");
+
+            foreach (var f in newer) parser.Feed(f, done);
+            Assert.HasCount(1, done);
+            CollectionAssert.AreEqual(data, done[0].Item2);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(int.MaxValue)]
+    [DataRow(int.MaxValue - 7)]
+    [DataRow(int.MaxValue - 8)]
+    [DataRow(5)]
+    [DataRow(-1)]
+    [DataRow(int.MinValue)]
+    public void Parser_WrongDataLength_DropsOnlyThatMessage(int claimedLength)
+    {
+        var payload = SysExFrame.BuildMessagePayload(CommandAddress.Efx, Payload.Int32(1));
+        BitConverter.GetBytes(claimedLength).CopyTo(payload, 4);
+        var wrong = SysExFrame.EncodeSingleFrame(FrameFlag.Set, payload.Length, 0, payload);
+        byte[] buffer =
+        [
+            .. SysExFrame.Encode(CommandAddress.OnAir, FrameFlag.Set, Payload.Int32(1))[0],
+            .. wrong,
+            .. SysExFrame.Encode(CommandAddress.Monitor, FrameFlag.Set, Payload.Int32(1))[0],
+        ];
+        var parser = new SysExFrame.Parser();
+        var done = new List<(uint, byte[])>();
+        parser.Feed(buffer, done);
+        CollectionAssert.AreEqual(new[] { CommandAddress.OnAir, CommandAddress.Monitor }, done.Select(m => m.Item1).ToArray());
+    }
+
+    [TestMethod]
+    public void Parser_DamagedInput_NeverThrowsAndKeepsTheNextMessage()
+    {
+        var random = new Random(15);
+        var preset = new byte[468];
+        random.NextBytes(preset);
+        byte[] source = [.. SysExFrame.Encode(CommandAddress.Preset, FrameFlag.Set, preset).SelectMany(f => f),
+            .. SysExFrame.Encode(CommandAddress.Efx, FrameFlag.Set, Payload.Int32(1))[0]];
+        var next = SysExFrame.Encode(CommandAddress.Monitor, FrameFlag.Set, Payload.Int32(7))[0];
+        var parser = new SysExFrame.Parser();
+        var done = new List<(uint, byte[])>();
+        for (int run = 0; run < 5000; run++)
+        {
+            int start = random.Next(source.Length);
+            var damaged = source.AsSpan(start, random.Next(source.Length - start) + 1).ToArray();
+            for (int i = random.Next(6); i > 0; i--) damaged[random.Next(damaged.Length)] = (byte)random.Next(256);
+            parser.Feed(damaged, done);
+            done.Clear();
+            parser.Feed(next, done);
+            Assert.HasCount(1, done, $"Run {run}.");
+            Assert.AreEqual(CommandAddress.Monitor, done[0].Item1);
+            Assert.AreEqual(7, Payload.ReadInt32(done[0].Item2));
+        }
+    }
 }

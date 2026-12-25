@@ -97,16 +97,17 @@ public static class SysExFrame
             int before = completed.Count;
             foreach (byte b in bytes)
             {
-                if (!_inFrame)
+                if (b == 0xF0)
                 {
-                    if (b == 0xF0)
-                    {
-                        _inFrame = true;
-                        _frameBuf.Clear();
-                        _frameBuf.Add(b);
-                    }
+                    // F0 never occurs inside a frame, so an unfinished one was cut off. Drop it and start over,
+                    // together with its message: later chunks must not be joined to what arrived before the cut.
+                    if (_inFrame) ResetReassembly();
+                    _inFrame = true;
+                    _frameBuf.Clear();
+                    _frameBuf.Add(b);
                     continue;
                 }
+                if (!_inFrame) continue;
 
                 _frameBuf.Add(b);
                 if (b == 0xF7)
@@ -168,7 +169,8 @@ public static class SysExFrame
             {
                 uint cmdAddr = BinaryPrimitives.ReadUInt32BigEndian(_reassembleBuf.AsSpan(0, 4));
                 int dataLen = BinaryPrimitives.ReadInt32LittleEndian(_reassembleBuf.AsSpan(4, 8));
-                if (dataLen < 0 || HeaderSize + dataLen > _totalLen) { ResetReassembly(); return; }
+                // Subtract instead of adding: a damaged length near int.MaxValue would overflow and pass the check.
+                if (dataLen < 0 || dataLen > _totalLen - HeaderSize) { ResetReassembly(); return; }
                 var data = _reassembleBuf.AsSpan(HeaderSize, dataLen).ToArray();
                 completed.Add((cmdAddr, data));
                 ResetReassembly();
