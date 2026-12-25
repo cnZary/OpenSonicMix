@@ -29,6 +29,8 @@ public static class Logger
     private static FileStream? _stream;
     private static string? _currentFile;
     private static long _currentSize;
+    /// <summary>tray.log is moved away at this size: the limit, or later after a failed attempt.</summary>
+    private static long _rollSize;
     private static DateTime _lastMeterFlush = DateTime.MinValue;
     private static readonly object _fileSync = new();
 
@@ -145,7 +147,7 @@ public static class Logger
                 {
                     var line = $"{e.Ts:yyyy-MM-dd HH:mm:ss.fff} [{e.Level,-5}] [{e.Category}] {e.Message}\r\n";
                     var bytes = Encoding.UTF8.GetBytes(line);
-                    if (_currentSize + bytes.Length > _maxFileSize) Roll();
+                    if (_currentSize + bytes.Length > _rollSize) Roll();
                     _stream.Write(bytes, 0, bytes.Length);
                     _currentSize += bytes.Length;
                 }
@@ -167,6 +169,7 @@ public static class Logger
             try { File.Delete(OldFile(i)); } catch { }
         var fi = new FileInfo(_currentFile);
         _currentSize = fi.Exists ? fi.Length : 0;
+        _rollSize = _maxFileSize;
         if (_currentSize >= _maxFileSize) Roll(); // Opens the new file as well; opening it twice would fail.
         else _stream = new FileStream(_currentFile, FileMode.Append, FileAccess.Write, FileShare.Read);
     }
@@ -175,15 +178,33 @@ public static class Logger
     {
         _stream?.Dispose();
         _stream = null;
-        _currentSize = 0;
-        // 移位:tray.4.log ← tray.3.log ... tray.log → tray.1.log
         // The limit includes tray.log itself. With a limit of one file, it simply starts again.
-        for (int i = _maxFiles - 1; i >= 1; i--)
+        bool startAgain = _maxFiles == 1;
+        if (!startAgain)
         {
-            var src = i == 1 ? _currentFile! : OldFile(i - 1);
-            try { if (File.Exists(src)) File.Move(src, OldFile(i), overwrite: true); } catch { }
+            try { MoveFiles(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Another program has one of the files open. The log goes on in the same file, which would otherwise
+                // be lost, and the next attempt follows a little later. Only when it is as big as all files together
+                // may be, it starts again.
+                startAgain = _currentSize >= _maxFiles * _maxFileSize;
+            }
         }
-        _stream = new FileStream(_currentFile!, FileMode.Create, FileAccess.Write, FileShare.Read);
+        _stream = new FileStream(_currentFile!, startAgain ? FileMode.Create : FileMode.Append, FileAccess.Write, FileShare.Read);
+        _currentSize = _stream.Length;
+        _rollSize = _currentSize == 0 ? _maxFileSize : _currentSize + 64 * 1024;
+    }
+
+    /// <summary>移位:tray.4.log ← tray.3.log ... tray.log → tray.1.log</summary>
+    private static void MoveFiles()
+    {
+        // A failed attempt leaves a gap. Only the files up to there move, or every further attempt would push out
+        // the oldest file.
+        int free = 1;
+        while (free < _maxFiles - 1 && File.Exists(OldFile(free))) free++;
+        for (int i = free; i >= 1; i--)
+            File.Move(i == 1 ? _currentFile! : OldFile(i - 1), OldFile(i), overwrite: true);
     }
 
     private static string OldFile(int number) => Path.Combine(_dir, $"tray.{number}.log");
