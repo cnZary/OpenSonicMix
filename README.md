@@ -70,6 +70,20 @@ Tray 支持两种工作模式，可在托盘菜单中动态切换:
 2. **写入与当前值相同可能不回包**:重发相同值不能作为确认手段。未收到确认时先读回，只有值不符才重发。
 3. **电平包高频推送**:电平消息(`0x000B0011`)约每 87ms 推送一次，接收端需限频处理，避免 UI/IPC 洪泛。
 
+## 下载与校验
+
+[Releases](https://github.com/cnZary/OpenSonicMix/releases) 提供两种压缩包:`static`(无需安装运行时)与 `net10`(体积小，需 .NET 10 Desktop Runtime)。
+
+**Windows 的安全提示**:程序没有代码签名证书，首次运行时 Windows 可能显示"Windows 已保护你的电脑"或"未知发布者"。这说明 Windows 无法确认文件来自谁，并不表示发现了问题。请只从上面的页面下载，校验后再点"更多信息 → 仍要运行"。
+
+**校验来源**:v0.8.1 之后的版本附带 GitHub 构建证明，可确认压缩包由本仓库的发布流程构建，且之后未被改动。安装 [GitHub CLI](https://cli.github.com)(2.49 或更高版本)并用 `gh auth login` 登录后，在下载目录运行(换成实际文件名):
+
+```powershell
+gh attestation verify OpenSonicMix-v0.9-win-x64-static.zip -R cnZary/OpenSonicMix
+```
+
+显示 `Verification succeeded!` 即为通过；若提示 `no attestations found`，请不要运行该文件(v0.8.1 及更早的版本没有构建证明，也会这样提示)。
+
 ## 构建与运行
 
 需要 **.NET 10 SDK**。Tray 的 NativeAOT 发布另需 **MSVC 工具链 + Windows SDK**(Visual Studio C++ 工作负载)。

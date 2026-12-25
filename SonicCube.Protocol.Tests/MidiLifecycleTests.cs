@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using SonicCube.Protocol.Commands;
@@ -9,6 +10,17 @@ namespace SonicCube.Protocol.Tests;
 [TestClass]
 public sealed class MidiLifecycleTests
 {
+    [TestMethod]
+    public void WindowsMidiLibrary_IsOnlyLoadedFromTheSystemFolder()
+    {
+        // Windows itself does not protect the name winmm.dll, as it does for user32.dll and others.
+        var assembly = typeof(MidiDevice).Assembly;
+        Assert.AreEqual(DllImportSearchPath.System32, assembly.GetCustomAttribute<DefaultDllImportSearchPathsAttribute>()?.Paths);
+        // On a method it would replace the setting above.
+        foreach (var method in assembly.GetTypes().SelectMany(t => t.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)))
+            Assert.IsNull(method.GetCustomAttribute<DefaultDllImportSearchPathsAttribute>(), method.Name);
+    }
+
     [TestMethod]
     public async Task Send_HoldsMemoryUntilDone_AndCancellingWaitDoesNotReleaseIt()
     {

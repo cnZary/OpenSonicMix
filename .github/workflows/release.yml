@@ -5,18 +5,24 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: write # create the release
+  id-token: write # sign the build proof
+  attestations: write # store the build proof
 
 jobs:
   release:
     name: Publish release
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      # Actions are pinned to a commit, because a version tag can be moved to other code later.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.x
+
+      # The scripts below read the tag name from the environment. An expression would put it into the script
+      # itself, where a tag name can contain PowerShell commands.
 
       # ---- static (self-contained) build ----
       - name: Publish Tray (NativeAOT)
@@ -31,7 +37,7 @@ jobs:
       - name: Package static bundle (Tray + Panel, no runtime needed)
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}"
+          $ver = $env:GITHUB_REF_NAME
           $out = "artifacts/static"
           New-Item -ItemType Directory -Force "$out/zh-CN" | Out-Null
           Copy-Item "SonicCube.Tray/bin/Release/net10.0-windows/win-x64/publish/SonicCube.Tray.exe" $out
@@ -49,7 +55,7 @@ jobs:
       - name: Package .NET 10 framework-dependent bundle (Tray + Panel, needs .NET 10 runtime)
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}"
+          $ver = $env:GITHUB_REF_NAME
           $out = "artifacts/net10"
           New-Item -ItemType Directory -Force "$out/zh-CN" | Out-Null
           Copy-Item "SonicCube.Tray/bin/Release/net10.0-windows/win-x64/publish/SonicCube.Tray.exe" $out
@@ -57,10 +63,17 @@ jobs:
           Copy-Item "artifacts/satellite/zh-CN/*" "$out/zh-CN/" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$out/*" -DestinationPath "artifacts/OpenSonicMix-$ver-win-x64-net10.zip" -Force
 
+      # Lets anyone check that a download was built by this workflow. Windows does not look at it: that would take
+      # a code signing certificate.
+      - name: Attest the bundles
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/OpenSonicMix-*.zip
+
       - name: Create GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $ver = "${{ github.ref_name }}"
+          $ver = $env:GITHUB_REF_NAME
           gh release create "$ver" "artifacts/OpenSonicMix-$ver-win-x64-static.zip" "artifacts/OpenSonicMix-$ver-win-x64-net10.zip" --title "$ver" --generate-notes
