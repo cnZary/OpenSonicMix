@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SonicCube.Protocol.Commands;
 using SonicCube.Protocol.Models;
 using SonicCube.Shared.Midi;
@@ -37,6 +38,8 @@ public sealed class DeviceCoordinator
     public event Action<ConnectionState>? StateChanged;
     public event Action? Connected;                 // 建连+握手+状态同步完成
     public event Action? Disconnected;
+    /// <summary>The connection with this epoch turned out to be dead and was closed. Raised on the command queue.</summary>
+    public event Action<long>? ConnectionLost;
     public event Action<float[]>? Meters;
     /// <summary>设备消息更新(供 IPC 广播 state_changed)。cmdAddr + data。</summary>
     public event Action<uint, byte[]>? DeviceMessage;
@@ -169,14 +172,56 @@ public sealed class DeviceCoordinator
 
     // ── 连接管理 ────────────────────────────────────────────
 
-    /// <summary>请求建立连接并完成握手(若已连接则直接成功)。幂等,不并发。</summary>
+    /// <summary>
+    /// 请求建立连接并完成握手(若已连接则直接成功)。幂等,不并发。
+    /// An existing connection that no longer works is replaced.
+    /// </summary>
     public Task<CommandResult> EnsureConnectedAsync(ActionSource source, TimeSpan? timeout = null)
     {
         return EnqueueAndWaitAsync(async ct =>
         {
-            if (IsConnected && _session != null) return CommandResult.Ok();
+            if (IsConnected && _session is { } session && await IsWorkingAsync(session, ct).ConfigureAwait(false))
+                return CommandResult.Ok();
             return await ConnectCoreAsync(source, ct).ConfigureAwait(false);
         }, timeout ?? TimeSpan.FromSeconds(15));
+    }
+
+    // Levels arrive about every 87 ms, so a longer silence is a reason to ask the device for an answer.
+    private static readonly TimeSpan QuietLimit = TimeSpan.FromSeconds(1);
+    // A device that has not answered anything for this long is not just busy.
+    private static readonly TimeSpan UnansweredLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Checks a connection that has gone quiet and closes it if it is dead. When the device drops out and returns
+    /// between two looks at the port list, the ports seem unchanged, but the handles opened before never work again.
+    /// </summary>
+    private async Task<bool> IsWorkingAsync(DeviceSession session, CancellationToken ct)
+    {
+        if (session.QuietFor < QuietLimit) return true;
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            await session.RequestAsync(CommandAddress.Global, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (MidiException ex) { LoseConnection(ex.Message); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // If it still sends something, a new connection would not help.
+            if (session.QuietFor < Stopwatch.GetElapsedTime(started)) return true;
+            LoseConnection("设备无响应");
+        }
+        return false;
+    }
+
+    private void LoseConnection(string reason)
+    {
+        long epoch = ConnectEpoch;
+        Logging.Logger.Warn("Device", $"连接已失效,关闭端口 (epoch={epoch}): {reason}");
+        DisposeSession();
+        SetState(ConnectionState.Disconnected);
+        Disconnected?.Invoke();
+        ConnectionLost?.Invoke(epoch);
     }
 
     private async Task<CommandResult> ConnectCoreAsync(ActionSource source, CancellationToken ct)
@@ -255,6 +300,10 @@ public sealed class DeviceCoordinator
             return false;
         }
     }
+
+    /// <summary>Whether Windows currently lists the device's MIDI ports.</summary>
+    public bool IsDevicePresent() => _connectionAlive?.Invoke()
+        ?? (MidiDevice.EnumerateInputs().Count > 0 && MidiDevice.EnumerateOutputs().Count > 0);
 
     /// <summary>主动断开并释放端口(空闲释放/模式切换/退出)。</summary>
     public Task<CommandResult> DisconnectAsync(string reason)
@@ -365,34 +414,83 @@ public sealed class DeviceCoordinator
         return EnqueueAndWaitAsync(async ct =>
         {
             Logging.Logger.Info("Cmd", $"Toggle {sw} 开始 (source={source}, connected={IsConnected}, target={target?.ToString() ?? "toggle"})");
-            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
-            if (!c.Success) return c;
-            return await DoToggleAsync(sw, target, ct).ConfigureAwait(false);
+            var (address, name) = Describe(sw);
+            if (address == 0) return CommandResult.Fail("unknown", "未知开关");
+            return await RunOnDeviceAsync(source, repeated =>
+            {
+                // Decided only once: if this is repeated on a new connection, the device may have changed
+                // meanwhile, but the click still means the opposite of what the user saw.
+                target ??= ReadCurrentInt(address) == 1 ? 0 : 1;
+                return sw == QuickSwitch.Mono
+                    ? ToggleMonoAsync(target.Value, repeated, ct)
+                    : DoToggleAsync(address, name, target.Value, ct);
+            }, ct).ConfigureAwait(false);
         }, timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
     }
+
+    /// <summary>
+    /// Connects if necessary and runs a command from the queue. If the connection turns out to be dead, a new one is
+    /// opened and the command is repeated once, except for automatic actions: a new connection gets its own.
+    /// </summary>
+    /// <param name="command">Receives true when it is being repeated.</param>
+    private async Task<CommandResult> RunOnDeviceAsync(ActionSource source, Func<bool, Task<CommandResult>> command, CancellationToken ct)
+    {
+        for (bool repeated = false; ; repeated = true)
+        {
+            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
+            if (!c.Success) return c;
+            var session = _session!;
+            long started = Stopwatch.GetTimestamp();
+            void CloseIfUnanswered()
+            {
+                var elapsed = Stopwatch.GetElapsedTime(started);
+                if (elapsed >= UnansweredLimit && session.QuietFor >= elapsed) LoseConnection("设备无响应");
+            }
+            try
+            {
+                var result = await command(repeated).ConfigureAwait(false);
+                if (!result.Success) CloseIfUnanswered();
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                CloseIfUnanswered();
+                throw;
+            }
+            catch (MidiException ex)
+            {
+                LoseConnection(ex.Message);
+                if (repeated || IsAutomatic(source)) return CommandResult.Fail("error", ex.Message);
+            }
+        }
+    }
+
+    /// <summary>Whether the user operated this switch on the current or last connection. Only for the command queue.</summary>
+    internal bool WasSetByUser(uint address) => _userChangeEpochs.TryGetValue(address, out long epoch) && epoch == ConnectEpoch;
+
+    private static bool IsAutomatic(ActionSource source) => source is ActionSource.Startup or ActionSource.DeviceReconnect;
+
     private Task<CommandResult> EnsureConnectedInternalAsync(ActionSource source, CancellationToken ct) =>
         IsConnected && _session != null
             ? Task.FromResult(CommandResult.Ok())
             : ConnectCoreAsync(source, ct);
 
-    private async Task<CommandResult> DoToggleAsync(QuickSwitch sw, int? wanted, CancellationToken ct)
+    private static (uint Address, string Name) Describe(QuickSwitch sw) => sw switch
     {
-        if (sw == QuickSwitch.Mono) return await ToggleMonoAsync(wanted, ct).ConfigureAwait(false);
-        (uint address, string name) = sw switch
-        {
-            QuickSwitch.Phantom48V => (CommandAddress.Phantom48V, "48V"),
-            QuickSwitch.Efx => (CommandAddress.Efx, "EFX"),
-            QuickSwitch.Monitor => (CommandAddress.Monitor, "MONITOR"),
-            QuickSwitch.OnAir => (CommandAddress.OnAir, "ONAIR"),
-            QuickSwitch.MasterMute => (CommandAddress.MasterMute, "总静音"),
-            _ => (0u, ""),
-        };
-        if (address == 0) return CommandResult.Fail("unknown", "未知开关");
+        QuickSwitch.Phantom48V => (CommandAddress.Phantom48V, "48V"),
+        QuickSwitch.Efx => (CommandAddress.Efx, "EFX"),
+        QuickSwitch.Monitor => (CommandAddress.Monitor, "MONITOR"),
+        QuickSwitch.OnAir => (CommandAddress.OnAir, "ONAIR"),
+        QuickSwitch.MasterMute => (CommandAddress.MasterMute, "总静音"),
+        QuickSwitch.Mono => (CommandAddress.Mono, "MONO"),
+        _ => (0u, ""),
+    };
+
+    private async Task<CommandResult> DoToggleAsync(uint address, string name, int target, CancellationToken ct)
+    {
         _userChangeEpochs[address] = ConnectEpoch; // Only the user toggles switches.
 
-        int current = ReadCurrentInt(address);
-        int target = wanted ?? (current == 1 ? 0 : 1);
-        if (current == target) return CommandResult.Ok();
+        if (ReadCurrentInt(address) == target) return CommandResult.Ok();
         var r = await WriteIntVerifiedAsync(address, target, ct).ConfigureAwait(false);
         if (!r.Success) return r;
         // A reply can also carry a value other than the one requested.
@@ -403,15 +501,16 @@ public sealed class DeviceCoordinator
     /// MONO 联动(见 7.2):开 = MONO=1 + 两通道 PHASE=0;关 = MONO=0 + PHASE -50/+50。
     /// 保持顺序;部分失败时记录并返回失败。
     /// </summary>
-    private async Task<CommandResult> ToggleMonoAsync(int? wanted, CancellationToken ct)
+    private async Task<CommandResult> ToggleMonoAsync(int target, bool repeated, CancellationToken ct)
     {
-        var s = _session!;
-        int cur = s.Preset.MonoSw;
-        int target = wanted ?? (cur == 1 ? 0 : 1);
-        if (cur == target) return CommandResult.Ok();
-        // MONO 是 int 开关,等设备确认回包。
-        var r = await WriteIntVerifiedAsync(CommandAddress.Mono, target, ct).ConfigureAwait(false);
-        if (!r.Success) return r;
+        if (_session!.Preset.MonoSw != target)
+        {
+            // MONO 是 int 开关,等设备确认回包。
+            var r = await WriteIntVerifiedAsync(CommandAddress.Mono, target, ct).ConfigureAwait(false);
+            if (!r.Success) return r;
+        }
+        // The connection may have died right after MONO was written, leaving PHASE unfinished.
+        else if (!repeated) return CommandResult.Ok();
 
         // PHASE 联动(float,设备不回确认包且偶发丢包):逐通道发送→读回,不一致重发。
         float p0 = target == 1 ? 0f : -50f;
@@ -527,20 +626,18 @@ public sealed class DeviceCoordinator
     }
 
     public Task<CommandResult> SetParameterAsync(uint fullAddress, int value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueAndWaitAsync(async ct =>
+        EnqueueAndWaitAsync(ct => RunOnDeviceAsync(source, async _ =>
         {
-            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
-            if (!c.Success) return c;
             // An automatic action must not undo what the user has chosen since the device came online.
             // Checked here, on the command queue, so that a click queued before it always counts.
-            if (source is not (ActionSource.Startup or ActionSource.DeviceReconnect))
+            if (!IsAutomatic(source))
                 _userChangeEpochs[fullAddress] = ConnectEpoch;
-            else if (_userChangeEpochs.TryGetValue(fullAddress, out long epoch) && epoch == ConnectEpoch)
+            else if (WasSetByUser(fullAddress))
                 return CommandResult.Fail("user_changed", "用户已手动操作该开关");
             if (CommandAddress.TypeOf(fullAddress) == CommandAddress.FxModuleEnable)
                 return await WriteFxModuleEnableAsync(CommandAddress.LocationOf(fullAddress), value, ct).ConfigureAwait(false);
             return await WriteIntVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);
-        }, timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+        }, ct), timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
 
     /// <summary>
     /// FXMODULEEN 专用写入(真机实测):设备按 location 置位/清位,但确认回包载荷恒为 0、不含新位图。
@@ -575,18 +672,13 @@ public sealed class DeviceCoordinator
     }
 
     public Task<CommandResult> SetParameterFloatAsync(uint fullAddress, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueLatestAsync((fullAddress, -1, -1), async ct =>
-        {
-            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
-            if (!c.Success) return c;
-            return await WriteFloatVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);
-        }, timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+        EnqueueLatestAsync((fullAddress, -1, -1), ct =>
+            RunOnDeviceAsync(source, _ => WriteFloatVerifiedAsync(fullAddress, value, ct), ct),
+            timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
 
     public Task<CommandResult> SetFxParameterAsync(int module, int paramIndex, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueLatestAsync((0, module, paramIndex), async ct =>
+        EnqueueLatestAsync((0, module, paramIndex), ct => RunOnDeviceAsync(source, async _ =>
         {
-            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
-            if (!c.Success) return c;
             var s = _session!;
             float tolerance = module == FxCatalog.ModuleGraphEq && paramIndex == GlobalEqQParameter
                 ? FineTolerance : DefaultTolerance;
@@ -606,7 +698,7 @@ public sealed class DeviceCoordinator
             }
             float final = s.Preset.GetFxPara(module, paramIndex);
             return CommandResult.Fail("verify", $"FX 参数读回值 {final:0.000} 与目标 {value:0.000} 不符");
-        }, timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
+        }, ct), timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
 
     /// <summary>
     /// 单模块重置:先关该模块开关,再把当前算法全部参数写回 FxCatalog 默认值。
@@ -615,10 +707,8 @@ public sealed class DeviceCoordinator
     /// 设备端算法不在目录(未知 fxId)时,退化为写该模块所有算法的全部参数默认值。
     /// </summary>
     public Task<CommandResult> ResetModuleAsync(int module, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueAndWaitAsync(async ct =>
+        EnqueueAndWaitAsync(ct => RunOnDeviceAsync(source, async _ =>
         {
-            var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
-            if (!c.Success) return c;
             var s = _session!;
             if ((uint)module >= (uint)PresetState.ModuleCount)
                 return CommandResult.Fail("bad_param", $"模块号越界: {module}");
@@ -652,7 +742,7 @@ public sealed class DeviceCoordinator
                     return CommandResult.Fail("verify", $"参数读回 {cur:0.00} 与默认 {last.Default:0.00} 不符");
             }
             return CommandResult.Ok();
-        }, timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
+        }, ct), timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
 
     public void Shutdown()
     {

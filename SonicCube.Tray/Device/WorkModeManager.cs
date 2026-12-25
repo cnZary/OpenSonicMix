@@ -5,7 +5,8 @@ namespace SonicCube.Tray.Device;
 
 /// <summary>
 /// 工作模式管理器(见需求第五、六节)。
-/// 低占用模式:按需连接 + 60 秒空闲释放 + 启动自动动作,不监听重连、不自动重连。
+/// 低占用模式:按需连接 + 60 秒空闲释放 + 启动自动动作,不监听重连、不自动重连
+/// (except while the Panel is open and has lost its connection)。
 /// 快速连接模式:保持连接 + 断线自动恢复 + 可选的重连自动动作。
 /// 所有逻辑通过 DeviceCoordinator 串行化,不阻塞 Win32 消息循环。
 /// </summary>
@@ -17,15 +18,17 @@ public sealed class WorkModeManager
     private readonly object _sync = new();
     private CancellationTokenSource? _idleCts;
     private CancellationTokenSource? _lifecycleCts; // 重连扫描 / 启动动作等待
+    private CancellationTokenSource? _panelReconnectCts; // Low-resource mode: the open Panel lost its device.
     private long _lastHandledReconnectEpoch = -1;
     private bool _startupActionsDone;   // 本进程周期内初始启动动作只执行一次
     // Fast mode: startup actions are still owed because the device has not come online since launch.
     private volatile bool _reconnectPendingInitial;
     // Fast mode: the last connection that was lost. Whoever makes the next one, it counts as a reconnect.
     private long _lostEpoch = -1;
-    // The switches as they were before sleep, and the connection that follows the one lost to it.
-    private DeviceCoordinator.SwitchStateSnapshot? _beforeSleep;
-    private long _wakeEpoch = -1;
+    // The switches as they were before sleep or a dropout, and the connection that follows the one lost to it.
+    private DeviceCoordinator.SwitchStateSnapshot? _beforeLoss;
+    private long _restoreEpoch = -1;
+    private long _actionsEpoch = -1; // The connection whose automatic actions are still running, including repeats.
 
     // Pauses before repeating automatic actions that the device did not accept.
     private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
@@ -38,6 +41,7 @@ public sealed class WorkModeManager
         _settings = settings;
         _coordinator.Connected += OnConnected;
         _coordinator.Disconnected += OnDisconnected;
+        _coordinator.ConnectionLost += OnConnectionLost;
         _coordinator.CommandCompleted += OnCommandCompleted;
     }
 
@@ -98,25 +102,30 @@ public sealed class WorkModeManager
     /// Runs the automatic actions and repeats them a few times if the device did not accept them. Stops when the
     /// connection changes, because a new one has its own actions, or when the work mode changes (ct).
     /// </summary>
-    private async Task ExecuteStartupActionsAsync(ActionSource source, CancellationToken ct, DeviceCoordinator.SwitchStateSnapshot? beforeSleep = null)
+    private async Task ExecuteStartupActionsAsync(ActionSource source, CancellationToken ct, DeviceCoordinator.SwitchStateSnapshot? beforeLoss = null)
     {
         long epoch = _coordinator.ConnectEpoch;
-        for (int attempt = 0; !ct.IsCancellationRequested; attempt++)
+        Volatile.Write(ref _actionsEpoch, epoch);
+        try
         {
-            if (await TryStartupActionsAsync(source, beforeSleep)) return;
-            if (attempt == RetryDelays.Length)
+            for (int attempt = 0; !ct.IsCancellationRequested; attempt++)
             {
-                Logging.Logger.Warn("Auto", $"自动动作多次失败,不再重试 (source={source})");
-                return;
+                if (await TryStartupActionsAsync(source, beforeLoss)) return;
+                if (attempt == RetryDelays.Length)
+                {
+                    Logging.Logger.Warn("Auto", $"自动动作多次失败,不再重试 (source={source})");
+                    return;
+                }
+                try { await Task.Delay(RetryDelays[attempt], ct); } catch (OperationCanceledException) { return; }
+                if (!_coordinator.IsConnected || _coordinator.ConnectEpoch != epoch) return;
             }
-            try { await Task.Delay(RetryDelays[attempt], ct); } catch (OperationCanceledException) { return; }
-            if (!_coordinator.IsConnected || _coordinator.ConnectEpoch != epoch) return;
         }
+        finally { Interlocked.CompareExchange(ref _actionsEpoch, -1, epoch); }
     }
 
     /// <summary>核心:读取当前状态,对未开启且已授权的目标写入 1 并验证回包。</summary>
     /// <returns>False if a write failed and is worth repeating.</returns>
-    private async Task<bool> TryStartupActionsAsync(ActionSource source, DeviceCoordinator.SwitchStateSnapshot? beforeSleep)
+    private async Task<bool> TryStartupActionsAsync(ActionSource source, DeviceCoordinator.SwitchStateSnapshot? beforeLoss)
     {
         static bool Settled(CommandResult r) => r.Success || r.ErrorCode == "user_changed";
         bool settled = true;
@@ -131,8 +140,8 @@ public sealed class WorkModeManager
         // EFX
         if (s.EnableEFX)
         {
-            if (beforeSleep?.Efx == 0)
-                Logging.Logger.Info("Auto", "EFX 在休眠前已关闭,唤醒后不自动开启");
+            if (beforeLoss?.Efx == 0)
+                Logging.Logger.Info("Auto", "EFX 在休眠或掉线前已关闭,恢复后不自动开启");
             else if (session.Global.Efx == 1)
                 Logging.Logger.Info("Auto", $"EFX 已开启,跳过 (source={source})");
             else
@@ -148,8 +157,8 @@ public sealed class WorkModeManager
         {
             if (!s.PhantomPowerConsent)
                 Logging.Logger.Warn("Auto", $"48V 自动开启已启用但未获用户授权,跳过 (source={source})");
-            else if (beforeSleep?.Phantom48V == 0)
-                Logging.Logger.Info("Auto", "48V 在休眠前已关闭,唤醒后不自动开启");
+            else if (beforeLoss?.Phantom48V == 0)
+                Logging.Logger.Info("Auto", "48V 在休眠或掉线前已关闭,恢复后不自动开启");
             else if (session.Global.Phantom48V == 1)
                 Logging.Logger.Info("Auto", $"48V 已开启,跳过 (source={source})");
             else
@@ -201,6 +210,10 @@ public sealed class WorkModeManager
                 Volatile.Write(ref _lostEpoch, _coordinator.ConnectEpoch);
                 await _coordinator.DisconnectAsync("设备端口消失");
             }
+            // The device can also drop out and return between two of these checks. That leaves the ports listed
+            // but the connection dead, so make sure it still works and replace it if not.
+            if (_coordinator.IsConnected)
+                await _coordinator.EnsureConnectedAsync(ActionSource.DeviceReconnect, TimeSpan.FromSeconds(10));
 
             if (_coordinator.IsConnected)
             {
@@ -209,28 +222,89 @@ public sealed class WorkModeManager
                 long lost = Volatile.Read(ref _lostEpoch);
                 if (_reconnectPendingInitial || (lost >= 0 && _coordinator.ConnectEpoch > lost)) OnReconnected(ct);
             }
-            else if (!_coordinator.HasPendingWork)
+            else if (await TryReconnectAsync(backoff, ActionSource.DeviceReconnect)) OnReconnected(ct);
+        }
+    }
+
+    /// <summary>Connects if the device is back and the backoff allows another attempt.</summary>
+    private async Task<bool> TryReconnectAsync(ReconnectBackoff backoff, ActionSource source)
+    {
+        if (_coordinator.HasPendingWork) return false;
+        // 检查端口是否还在(端口消失 = 设备掉线);若掉线则重连。
+        if (!_coordinator.IsDevicePresent())
+        {
+            backoff.Reset(); // A replugged device should be tried immediately.
+            return false;
+        }
+        if (_coordinator.State != ConnectionState.Disconnected || !backoff.CanAttempt(Environment.TickCount64)) return false;
+
+        Logging.Logger.Info("Device", "检测到设备,尝试重连");
+        var c = await _coordinator.EnsureConnectedAsync(source, TimeSpan.FromSeconds(10));
+        if (c.Success)
+        {
+            backoff.Reset();
+            return true;
+        }
+        long delayMs = backoff.RecordFailure(Environment.TickCount64);
+        Logging.Logger.Info("Device", $"重连失败,{delayMs / 1000} 秒后重试");
+        return false;
+    }
+
+    /// <summary>A command or a check found the connection dead. Often it is replaced right away.</summary>
+    private void OnConnectionLost(long epoch)
+    {
+        if (CurrentMode == WorkMode.FastConnection)
+        {
+            // This may have been a short dropout, so the next connection must not turn on more than was on before.
+            var switches = _coordinator.GetSwitchStates();
+            // If it died before its own automatic actions were done, the next connection still owes them, with the
+            // same limits as before. Otherwise a second dropout would make 48V stay off.
+            long lost = Volatile.Read(ref _lostEpoch);
+            if (Volatile.Read(ref _actionsEpoch) == epoch
+                || (lost >= 0 && epoch > lost && Volatile.Read(ref _lastHandledReconnectEpoch) != epoch))
             {
-                // 检查端口是否还在(端口消失 = 设备掉线);若掉线则重连。
-                bool devicePresent = Shared.Midi.MidiDevice.EnumerateInputs().Count > 0
-                                  && Shared.Midi.MidiDevice.EnumerateOutputs().Count > 0;
-                if (!devicePresent) backoff.Reset(); // A replugged device should be tried immediately.
-                else if (_coordinator.State == ConnectionState.Disconnected && backoff.CanAttempt(Environment.TickCount64))
-                {
-                    Logging.Logger.Info("Device", "快速连接模式:检测到设备,尝试重连");
-                    var c = await _coordinator.EnsureConnectedAsync(ActionSource.DeviceReconnect, TimeSpan.FromSeconds(10));
-                    if (c.Success)
-                    {
-                        backoff.Reset();
-                        OnReconnected(ct);
-                    }
-                    else
-                    {
-                        long delayMs = backoff.RecordFailure(Environment.TickCount64);
-                        Logging.Logger.Info("Device", $"重连失败,{delayMs / 1000} 秒后重试");
-                    }
-                }
+                DeviceCoordinator.SwitchStateSnapshot? limits;
+                lock (_sync) limits = epoch == _restoreEpoch ? _beforeLoss : null;
+                if (!_coordinator.WasSetByUser(Protocol.Commands.CommandAddress.Efx)) switches.Efx = limits?.Efx ?? 1;
+                if (!_coordinator.WasSetByUser(Protocol.Commands.CommandAddress.Phantom48V)) switches.Phantom48V = limits?.Phantom48V ?? 1;
             }
+            RememberSwitches(epoch, switches);
+            Volatile.Write(ref _lostEpoch, epoch); // The monitor loop does the rest.
+        }
+        else if (_coordinator.PanelOpen) StartPanelReconnect();
+    }
+
+    /// <summary>
+    /// Low-resource mode: without a connection the Panel's controls are disabled, so no command would ever open a
+    /// new one. Looks for the device until it is back. Automatic actions do not apply in this mode.
+    /// </summary>
+    private void StartPanelReconnect()
+    {
+        CancellationToken ct;
+        lock (_sync)
+        {
+            CancelPanelReconnect();
+            _panelReconnectCts = new CancellationTokenSource();
+            ct = _panelReconnectCts.Token;
+        }
+        _ = Task.Run(async () =>
+        {
+            var backoff = new ReconnectBackoff();
+            while (true)
+            {
+                try { await Task.Delay(2000, ct); } catch (OperationCanceledException) { return; }
+                if (_coordinator.IsConnected || await TryReconnectAsync(backoff, ActionSource.ManualPanel)) return;
+            }
+        });
+    }
+
+    private void CancelPanelReconnect()
+    {
+        lock (_sync)
+        {
+            _panelReconnectCts?.Cancel();
+            _panelReconnectCts?.Dispose();
+            _panelReconnectCts = null;
         }
     }
 
@@ -242,7 +316,7 @@ public sealed class WorkModeManager
 
         // 每个「设备上线事件」最多执行一次自动动作。
         if (epoch == _lastHandledReconnectEpoch) return;
-        _lastHandledReconnectEpoch = epoch;
+        Volatile.Write(ref _lastHandledReconnectEpoch, epoch);
 
         // First time online since launch: the initial connection failed, so startup actions have not run yet.
         if (_reconnectPendingInitial)
@@ -256,9 +330,9 @@ public sealed class WorkModeManager
         if (s.Mode == WorkMode.FastConnection && s.Startup.ReapplyOnReconnect)
         {
             Logging.Logger.Info("Auto", $"设备重连(epoch={epoch}),执行重连自动动作");
-            DeviceCoordinator.SwitchStateSnapshot? beforeSleep;
-            lock (_sync) beforeSleep = epoch == _wakeEpoch ? _beforeSleep : null;
-            _ = ExecuteStartupActionsAsync(ActionSource.DeviceReconnect, ct, beforeSleep);
+            DeviceCoordinator.SwitchStateSnapshot? beforeLoss;
+            lock (_sync) beforeLoss = epoch == _restoreEpoch ? _beforeLoss : null;
+            _ = ExecuteStartupActionsAsync(ActionSource.DeviceReconnect, ct, beforeLoss);
         }
         else
         {
@@ -274,12 +348,16 @@ public sealed class WorkModeManager
     /// </summary>
     public void NotifySystemSuspending()
     {
-        if (!_coordinator.IsConnected) return;
-        var switches = _coordinator.GetSwitchStates();
+        if (_coordinator.IsConnected) RememberSwitches(_coordinator.ConnectEpoch, _coordinator.GetSwitchStates());
+    }
+
+    /// <summary>The connection after this one may only restore the switches that are on in the snapshot.</summary>
+    private void RememberSwitches(long epoch, DeviceCoordinator.SwitchStateSnapshot switches)
+    {
         lock (_sync)
         {
-            _beforeSleep = switches;
-            _wakeEpoch = _coordinator.ConnectEpoch + 1;
+            _beforeLoss = switches;
+            _restoreEpoch = epoch + 1;
         }
     }
 
@@ -380,12 +458,12 @@ public sealed class WorkModeManager
         // Switching modes must never trigger automatic actions, including startup actions still owed.
         _reconnectPendingInitial = false;
         Volatile.Write(ref _lostEpoch, -1);
+        CancelPanelReconnect();
 
         if (mode == WorkMode.FastConnection)
         {
             CancelIdle();
             // 不执行自动动作;仅建立/保持连接并启用断线恢复。
-            _ = _coordinator.EnsureConnectedAsync(ActionSource.ManualTray, TimeSpan.FromSeconds(10));
             RestartFastMonitor();
         }
         else // → 低占用
@@ -401,7 +479,15 @@ public sealed class WorkModeManager
     {
         CancelLifecycle();
         _lifecycleCts = new CancellationTokenSource();
-        _ = MonitorLoopAsync(_lifecycleCts.Token);
+        var ct = _lifecycleCts.Token;
+        Task.Run(async () =>
+        {
+            await _coordinator.EnsureConnectedAsync(ActionSource.ManualTray, TimeSpan.FromSeconds(10));
+            if (ct.IsCancellationRequested) return;
+            // The old connection may have died before the switch and been noticed only now.
+            Volatile.Write(ref _lostEpoch, -1);
+            await MonitorLoopAsync(ct);
+        });
     }
 
     /// <summary>Panel 打开:取消空闲断开。</summary>
@@ -417,6 +503,7 @@ public sealed class WorkModeManager
     public void NotifyPanelClosed()
     {
         _coordinator.PanelOpen = false;
+        CancelPanelReconnect();
         if (CurrentMode == WorkMode.LowResource)
             ScheduleIdleDisconnect();
     }
@@ -432,5 +519,6 @@ public sealed class WorkModeManager
     {
         CancelIdle();
         CancelLifecycle();
+        CancelPanelReconnect();
     }
 }

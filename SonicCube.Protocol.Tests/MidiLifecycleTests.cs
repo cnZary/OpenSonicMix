@@ -338,6 +338,8 @@ public sealed class MidiLifecycleTests
         public bool CompleteOnReset { get; init; } = true;
         public bool NotifyOnReset { get; init; } = true;
         public int SendError { get; init; }
+        /// <summary>The device dropped out: the handle stays open, but nothing sent through it arrives any more.</summary>
+        public volatile bool Dead;
         public int UnprepareFailuresRemaining;
         public int OutputReleaseCount;
         public int InputReleaseCount;
@@ -387,7 +389,9 @@ public sealed class MidiLifecycleTests
         }
         public int SendOutput(IntPtr handle, IntPtr header, uint size)
         {
-            CheckCallback(); Sent.Writer.TryWrite(header);
+            CheckCallback();
+            if (Dead) { lock (_sync) _outputs[header] = true; return 1; }
+            Sent.Writer.TryWrite(header);
             if (SendError != 0) { lock (_sync) _outputs[header] = true; return SendError; }
             if (CompleteDuringSend) CompleteOutput(header);
             return 0;

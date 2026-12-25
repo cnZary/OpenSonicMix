@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SonicCube.Protocol.Commands;
 using SonicCube.Protocol.Frames;
 using SonicCube.Protocol.Models;
@@ -33,6 +34,9 @@ public sealed class DeviceSession : IDisposable
     private volatile bool _isConnected;
     public bool IsConnected => _isConnected;
     public MidiDevice Device => _device;
+    private long _lastReceivedAt = Stopwatch.GetTimestamp();
+    /// <summary>How long nothing has arrived from the device. A working one reports its levels all the time.</summary>
+    public TimeSpan QuietFor => Stopwatch.GetElapsedTime(Volatile.Read(ref _lastReceivedAt));
 
     /// <summary>收到设备消息(cmdAddr, data 段)时触发(握手与内部等待之前先经过 pending 分发)。</summary>
     public event Action<uint, byte[]>? MessageReceived;
@@ -57,6 +61,7 @@ public sealed class DeviceSession : IDisposable
     private void OnDeviceData(byte[] bytes)
     {
         if (_lifetime.IsCancellationRequested) return;
+        Volatile.Write(ref _lastReceivedAt, Stopwatch.GetTimestamp());
         RawFrame?.Invoke(false, bytes);
         var completed = new List<(uint, byte[])>();
         lock (_recvSync)

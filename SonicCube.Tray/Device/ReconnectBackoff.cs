@@ -3,7 +3,7 @@ namespace SonicCube.Tray.Device;
 /// <summary>
 /// Backoff for automatic reconnects when the device is present but cannot be opened (for example,
 /// another program holds the port). Consecutive failures wait 2, 4, 8, 16, then 30 seconds.
-/// Callers pass monotonic milliseconds. Not thread-safe; used only by the monitor loop.
+/// Callers pass monotonic milliseconds. Not thread-safe; each reconnect loop has its own.
 /// </summary>
 internal sealed class ReconnectBackoff
 {

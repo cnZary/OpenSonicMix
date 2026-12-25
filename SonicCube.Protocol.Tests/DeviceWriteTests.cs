@@ -341,7 +341,6 @@ public sealed class DeviceWriteTests
     {
         using var device = new EmulatedDevice();
         var coordinator = new DeviceCoordinator(device.OpenSession);
-        // MONO also moves the channel phases, which this device does not store, so only its switch is checked.
         Task ClickAsync(DeviceCoordinator.SwitchStateSnapshot shown) =>
             coordinator.SetSwitchAsync(sw, !shown.IsOn(sw), ActionSource.ManualTray).WaitAsync(Limit);
         try
@@ -369,11 +368,247 @@ public sealed class DeviceWriteTests
         finally { coordinator.Shutdown(); }
     }
 
+    /// <summary>A coordinator and manager with every automatic action enabled. The ports count as present unless told otherwise.</summary>
+    private sealed class Rig : IDisposable
+    {
+        private readonly string _directory = Path.Combine(Path.GetTempPath(), "soniccube-test-" + Guid.NewGuid().ToString("N"));
+        private volatile bool _present = true;
+        public readonly EmulatedDevice Device = new();
+        public readonly DeviceCoordinator Coordinator;
+        public readonly SettingsStore Settings;
+        public readonly WorkModeManager Manager;
+        public bool Present { set => _present = value; }
+
+        public Rig(WorkMode mode)
+        {
+            Coordinator = new DeviceCoordinator(() => _present ? Device.OpenSession() : throw new MidiException("not present"), () => _present);
+            Settings = new SettingsStore(Path.Combine(_directory, "settings.json"));
+            Settings.ApplyUpdate(s =>
+            {
+                s.Mode = mode;
+                s.Startup.EnableEFX = s.Startup.Enable48V = s.Startup.PhantomPowerConsent = s.Startup.ReapplyOnReconnect = true;
+            });
+            Manager = new WorkModeManager(Coordinator, Settings);
+        }
+
+        /// <summary>Starts the manager and waits until its startup actions have turned both switches on.</summary>
+        public async Task StartAsync()
+        {
+            Manager.Start();
+            await WaitForAsync(() => Device.Efx == 1 && Device.Phantom48V == 1 && !Coordinator.HasPendingWork, "startup actions");
+        }
+
+        public async Task WaitForAsync(Func<bool> condition, string what)
+        {
+            var deadline = DateTime.UtcNow + Limit;
+            while (!condition())
+            {
+                Assert.IsTrue(DateTime.UtcNow < deadline, what);
+                await Task.Delay(20);
+            }
+        }
+
+        /// <summary>The device returns with everything off, as after losing power.</summary>
+        public void DropOut(bool silent = false)
+        {
+            Device.DropOut(silent);
+            Device.TurnEverythingOff();
+        }
+
+        public void Dispose()
+        {
+            Manager.Shutdown();
+            Coordinator.Shutdown();
+            Device.Dispose();
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false, false, 1)]
+    [DataRow(true, false, 1)]
+    [DataRow(false, true, 0)]
+    public async Task ShortDropout_IsNoticedWithoutAnyCommand(bool silent, bool userTurned48VOff, int expected48V)
+    {
+        using var rig = new Rig(WorkMode.FastConnection);
+        await rig.StartAsync();
+        if (userTurned48VOff)
+            Assert.IsTrue((await rig.Coordinator.SetSwitchAsync(QuickSwitch.Phantom48V, false, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+
+        rig.DropOut(silent); // Too short for the port list to show it.
+        await rig.WaitForAsync(() => rig.Device.Efx == 1, "EFX is on again");
+        // Long enough for a wrongly enabled 48V, or for another reconnect just because this device sends no levels.
+        await Task.Delay(4500);
+        Assert.AreEqual(expected48V, rig.Device.Phantom48V, "48V");
+        Assert.AreEqual(expected48V, rig.Coordinator.GetSwitchStates().Phantom48V, "The menu shows what the device has.");
+        Assert.AreEqual(2, rig.Coordinator.ConnectEpoch, "One dropout, one new connection.");
+    }
+
+    [TestMethod]
+    [DataRow("while restoring 48V")]
+    [DataRow("before restoring anything")]
+    public async Task SecondDropout_StillRestoresTheSwitches(string when)
+    {
+        using var rig = new Rig(WorkMode.FastConnection);
+        await rig.StartAsync();
+        rig.DropOut();
+        if (when == "while restoring 48V")
+        {
+            rig.Device.BeforeWrite = address =>
+            {
+                if (address != CommandAddress.Phantom48V) return;
+                rig.Device.BeforeWrite = null;
+                rig.DropOut();
+            };
+        }
+        else
+        {
+            // A command replaces the connection at once, and that one dies before the monitor loop has seen it.
+            Assert.IsTrue((await rig.Coordinator.SetSwitchAsync(QuickSwitch.Monitor, true, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+            Assert.AreEqual(0, rig.Device.Phantom48V);
+            rig.DropOut();
+            Assert.IsTrue((await rig.Coordinator.SetSwitchAsync(QuickSwitch.Monitor, true, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+        }
+        await rig.WaitForAsync(() => rig.Device.Efx == 1 && rig.Device.Phantom48V == 1, "both switches are on again");
+        Assert.AreEqual(3, rig.Coordinator.ConnectEpoch);
+    }
+
+    [TestMethod]
+    [DataRow("tray turns EFX off and on")]
+    [DataRow("panel toggles 48V off")]
+    [DataRow("panel switch")]
+    [DataRow("panel fader")]
+    [DataRow("effect knob")]
+    [DataRow("module reset")]
+    [DataRow("panel reopened")]
+    public async Task AfterReplugging_LowResourceModeWorksAtOnce(string command)
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        await rig.StartAsync();
+        if (command.StartsWith("panel")) rig.Manager.NotifyPanelOpened();
+        rig.DropOut();
+
+        async Task Succeeds(Task<CommandResult> task)
+        {
+            var result = await task.WaitAsync(Limit);
+            Assert.IsTrue(result.Success, $"{result.ErrorCode}: {result.ErrorDetail}");
+        }
+        var coordinator = rig.Coordinator;
+        switch (command)
+        {
+            case "tray turns EFX off and on":
+                await Succeeds(coordinator.SetSwitchAsync(QuickSwitch.Efx, false, ActionSource.ManualTray));
+                Assert.AreEqual(0, rig.Device.Efx);
+                await Succeeds(coordinator.SetSwitchAsync(QuickSwitch.Efx, true, ActionSource.ManualTray));
+                Assert.AreEqual(1, rig.Device.Efx);
+                break;
+            case "panel toggles 48V off":
+                // The button showed "on". The device lost that, but the click must not turn it on again.
+                await Succeeds(coordinator.ToggleSwitchAsync(QuickSwitch.Phantom48V, ActionSource.ManualPanel));
+                break;
+            case "panel switch":
+                await Succeeds(coordinator.SetParameterAsync(CommandAddress.Monitor, 1, ActionSource.ManualPanel));
+                Assert.AreEqual(1, coordinator.GetSwitchStates().Monitor);
+                break;
+            case "panel fader":
+                await Succeeds(coordinator.SetParameterFloatAsync(CommandAddress.Send, 0.5f, ActionSource.ManualPanel));
+                Assert.AreEqual(0.5f, rig.Device.Send0);
+                break;
+            case "effect knob":
+                await Succeeds(coordinator.SetFxParameterAsync(FxCatalog.ModuleComp, 0, 40, ActionSource.ManualPanel));
+                Assert.AreEqual(40f, coordinator.GetStateSnapshot().FxParaVal[0]);
+                break;
+            case "module reset":
+                await Succeeds(coordinator.ResetModuleAsync(FxCatalog.ModuleComp, ActionSource.ManualPanel));
+                break;
+            default:
+                await Task.Delay(1200); // A connection is only checked once it has been quiet for a second.
+                rig.Manager.NotifyPanelClosed();
+                rig.Manager.NotifyPanelOpened();
+                await rig.WaitForAsync(() => coordinator.ConnectEpoch == 2 && coordinator.IsConnected, "opening the Panel replaces it");
+                break;
+        }
+        Assert.AreEqual(2, coordinator.ConnectEpoch);
+        Assert.AreEqual(0, rig.Device.Phantom48V, "Reconnecting never turns on 48V in this mode.");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PanelWithoutConnection_LowResourceModeWaitsForTheDevice(bool panelStaysOpen)
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        await rig.StartAsync();
+        rig.Manager.NotifyPanelOpened();
+        rig.Present = false;
+        rig.DropOut();
+        // The device is still unplugged, so the Panel now disables its controls and cannot send anything else.
+        Assert.IsFalse((await rig.Coordinator.SetSwitchAsync(QuickSwitch.Monitor, true, ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+        Assert.IsFalse(rig.Coordinator.IsConnected);
+        if (!panelStaysOpen) rig.Manager.NotifyPanelClosed();
+        await Task.Delay(2500);
+        rig.Present = true;
+
+        if (panelStaysOpen) await rig.WaitForAsync(() => rig.Coordinator.IsConnected, "the device is found again");
+        await Task.Delay(2500);
+        Assert.AreEqual(panelStaysOpen, rig.Coordinator.IsConnected);
+        Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V, "This mode has no reconnect actions.");
+    }
+
+    [TestMethod]
+    public async Task UnansweredCommand_LetsTheNextOneOpenANewConnection()
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        rig.Device.ResponseTimeout = TimeSpan.FromMilliseconds(800);
+        await rig.StartAsync();
+        rig.DropOut(silent: true);
+        var first = await rig.Coordinator.SetSwitchAsync(QuickSwitch.Efx, false, ActionSource.ManualTray).WaitAsync(Limit);
+        Assert.AreEqual("timeout", first.ErrorCode);
+        Assert.IsFalse(rig.Coordinator.IsConnected);
+        Assert.IsTrue((await rig.Coordinator.SetSwitchAsync(QuickSwitch.Efx, true, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+        Assert.AreEqual(1, rig.Device.Efx);
+    }
+
+    [TestMethod]
+    public async Task ConnectionLostBetweenMonoAndPhase_FinishesBoth()
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        await rig.StartAsync();
+        var coordinator = rig.Coordinator;
+        Assert.IsTrue((await coordinator.SetSwitchAsync(QuickSwitch.Mono, true, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+        rig.Device.AfterWrite = address =>
+        {
+            if (address != CommandAddress.Mono) return;
+            rig.Device.AfterWrite = null;
+            rig.Device.DropOut(); // It keeps its power, and with it the new MONO state.
+        };
+        var result = await coordinator.SetSwitchAsync(QuickSwitch.Mono, false, ActionSource.ManualTray).WaitAsync(Limit);
+        Assert.IsTrue(result.Success, result.ErrorDetail);
+        Assert.AreEqual(2, coordinator.ConnectEpoch);
+        Assert.AreEqual(0, rig.Device.Mono);
+        Assert.AreEqual(-50f, rig.Device.Phase(0));
+        Assert.AreEqual(50f, rig.Device.Phase(1));
+    }
+
+    [TestMethod]
+    public async Task ModeSwitch_ReplacesADeadConnectionWithoutAutomaticActions()
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        await rig.StartAsync();
+        rig.DropOut();
+        await Task.Delay(1200); // A connection is only checked once it has been quiet for a second.
+        rig.Manager.SetMode(WorkMode.FastConnection);
+        await rig.WaitForAsync(() => rig.Coordinator.ConnectEpoch == 2 && rig.Coordinator.IsConnected, "a new connection");
+        await Task.Delay(3000); // One round of the monitor loop.
+        Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V);
+    }
+
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
     private sealed class EmulatedDevice : IDisposable
     {
         private const int FxOffset = 16 + 6 * 4;
         private const int SendOffset = FxOffset + 96 * 4 + 8 + 6 * 4;
+        private const int PhaseOffset = SendOffset - 2 * 4;
         private const int MonoOffset = SendOffset + 2 * 4;
         private readonly byte[] _preset = new byte[MonoOffset + 2];
         private readonly byte[] _global = new byte[8];
@@ -385,6 +620,24 @@ public sealed class DeviceWriteTests
         public int Efx { get => Volatile.Read(ref _global[2]); set => Volatile.Write(ref _global[2], (byte)value); }
         public int Phantom48V { get => Volatile.Read(ref _global[1]); set => Volatile.Write(ref _global[1], (byte)value); }
         public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
+        public float Phase(int channel) => BitConverter.ToSingle(_preset, PhaseOffset + channel * 4);
+        public int Mono => _preset[MonoOffset];
+
+        /// <summary>Called with the address of each write, before and after it is applied.</summary>
+        public Action<uint>? BeforeWrite, AfterWrite;
+        public TimeSpan ResponseTimeout = TimeSpan.FromMilliseconds(250);
+        private MidiLifecycleTests.FakeWinMm? _connection;
+        private volatile MidiLifecycleTests.FakeWinMm? _ignored;
+
+        /// <summary>
+        /// The device drops out and returns: connections opened before stay open but are useless, while new ones work.
+        /// Sending through an old one fails, or, with silent set, seems to work without ever getting an answer.
+        /// </summary>
+        public void DropOut(bool silent = false)
+        {
+            if (silent) _ignored = _connection;
+            else _connection!.Dead = true;
+        }
 
         public void TurnEverythingOff()
         {
@@ -397,8 +650,9 @@ public sealed class DeviceWriteTests
             var api = new MidiLifecycleTests.FakeWinMm();
             var midi = new MidiDevice(api);
             midi.Open(0, 0, "fake input", "fake output");
+            _connection = api;
             _ = Task.Run(() => RunAsync(api));
-            return new DeviceSession(midi) { ResponseTimeout = TimeSpan.FromMilliseconds(250) };
+            return new DeviceSession(midi) { ResponseTimeout = ResponseTimeout };
         }
 
         private async Task RunAsync(MidiLifecycleTests.FakeWinMm api)
@@ -409,11 +663,12 @@ public sealed class DeviceWriteTests
             {
                 byte[] frame = api.ReadOutput(header);
                 api.CompleteOutput(header);
+                if (_ignored == api) continue;
                 messages.Clear();
                 parser.Feed(frame, messages);
                 foreach (var (address, data) in messages)
                 {
-                    byte[]? reply = frame[8] == (byte)FrameFlag.Set ? Write(address, data) : address switch
+                    byte[]? reply = frame[8] == (byte)FrameFlag.Set ? Write(api, address, data) : address switch
                     {
                         CommandAddress.Preset => _preset,
                         CommandAddress.Global => _global,
@@ -429,7 +684,16 @@ public sealed class DeviceWriteTests
             }
         }
 
-        private byte[]? Write(uint address, byte[] data)
+        private byte[]? Write(MidiLifecycleTests.FakeWinMm api, uint address, byte[] data)
+        {
+            BeforeWrite?.Invoke(address);
+            if (api.Dead) return null;
+            byte[]? reply = Apply(address, data);
+            AfterWrite?.Invoke(address);
+            return api.Dead ? null : reply;
+        }
+
+        private byte[]? Apply(uint address, byte[] data)
         {
             WriteCount++;
             bool applied = IgnoredWrites == 0;
@@ -439,6 +703,9 @@ public sealed class DeviceWriteTests
                 case CommandAddress.Send:
                     if (applied) data.CopyTo(_preset, SendOffset);
                     return null; // Float writes are never acknowledged.
+                case CommandAddress.Phase or CommandAddress.Phase + (1u << 24):
+                    if (applied) data.CopyTo(_preset, PhaseOffset + CommandAddress.LocationOf(address) * 4);
+                    return null;
                 case CommandAddress.FxParameter:
                     if (applied)
                         data.AsSpan(8, 4).CopyTo(_preset.AsSpan(FxOffset
