@@ -1,6 +1,4 @@
 using System.IO.Pipes;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using SonicCube.Protocol.Commands;
 using SonicCube.Shared.Ipc;
 using SonicCube.Tray.Device;
@@ -14,8 +12,6 @@ namespace SonicCube.Tray.Ipc;
 /// </summary>
 public sealed class IpcServer
 {
-    public const string PipeName = "SonicCubePanel.IPC";
-
     private readonly DeviceCoordinator _coordinator;
     private readonly WorkModeManager _modeManager;
     private readonly SettingsStore _settings;
@@ -59,7 +55,7 @@ public sealed class IpcServer
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = CreatePipe();
+                pipe = TrayPipe.CreateServer(TrayPipe.Name);
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 var conn = new PipeConnection(pipe);
                 pipe = null; // 所有权移交
@@ -82,23 +78,6 @@ public sealed class IpcServer
                 pipe?.Dispose();
             }
         }
-    }
-
-    private static NamedPipeServerStream CreatePipe()
-    {
-        // 仅当前用户可访问。
-        var ps = new PipeSecurity();
-        var user = WindowsIdentity.GetCurrent().User!;
-        ps.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
-        return NamedPipeServerStreamAcl.Create(
-            PipeName,
-            PipeDirection.InOut,
-            maxNumberOfServerInstances: 1,
-            PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous,
-            inBufferSize: IpcFraming.MaxMessageBytes + 2,
-            outBufferSize: IpcFraming.MaxMessageBytes + 2,
-            ps);
     }
 
     private void OnClientConnected(PipeConnection conn)

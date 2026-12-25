@@ -425,6 +425,32 @@ public sealed class DeviceWriteTests
     }
 
     [TestMethod]
+    [DataRow(int.MinValue, 5)]
+    [DataRow(0, 5)]
+    [DataRow(60, 60)]
+    [DataRow(86_400, 86_400)]
+    [DataRow(4_294_968, 86_400)] // The first value Task.Delay refuses.
+    [DataRow(int.MaxValue, 86_400)]
+    public void IdleTime_StaysWithinFiveSecondsAndOneDay(int setting, int expectedSeconds)
+    {
+        var delay = WorkModeManager.IdleDelay(setting);
+        Assert.AreEqual(TimeSpan.FromSeconds(expectedSeconds), delay);
+        using var cts = new CancellationTokenSource();
+        Assert.IsFalse(Task.Delay(delay, cts.Token).IsCompleted); // Throws when the delay is out of range.
+        cts.Cancel();
+    }
+
+    [TestMethod]
+    public async Task OutOfRangeIdleTime_StillReleasesThePort()
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        rig.Settings.ApplyUpdate(s => s.IdleDisconnectSeconds = -30);
+        await rig.StartAsync();
+        Assert.IsTrue(rig.Coordinator.IsConnected);
+        await rig.WaitForAsync(() => !rig.Coordinator.IsConnected, "the port is released after the shortest idle time");
+    }
+
+    [TestMethod]
     [DataRow(false, false, 1)]
     [DataRow(true, false, 1)]
     [DataRow(false, true, 0)]

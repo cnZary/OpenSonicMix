@@ -12,17 +12,20 @@ public enum WorkMode
     FastConnection,
 }
 
-/// <summary>settings.json 配置模型(见需求第十一节)。</summary>
+/// <summary>
+/// settings.json 配置模型(见需求第十一节)。
+/// A setting that is null in the file (for example after editing it by hand) gets its default value.
+/// </summary>
 public sealed class AppSettings
 {
     [JsonPropertyName("version")] public int Version { get; set; } = 1;
-    [JsonPropertyName("language")] public string Language { get; set; } = "auto";
+    [JsonPropertyName("language")] public string Language { get; set => field = value ?? "auto"; } = "auto";
     [JsonPropertyName("startWithWindows")] public bool StartWithWindows { get; set; } = false;
-    [JsonPropertyName("workMode")] public string WorkModeValue { get; set; } = "fastConnection";
+    [JsonPropertyName("workMode")] public string WorkModeValue { get; set => field = value ?? "fastConnection"; } = "fastConnection";
     [JsonPropertyName("idleDisconnectSeconds")] public int IdleDisconnectSeconds { get; set; } = 60;
-    [JsonPropertyName("startup")] public StartupSettings Startup { get; set; } = new();
-    [JsonPropertyName("panel")] public PanelSettings Panel { get; set; } = new();
-    [JsonPropertyName("logging")] public LoggingSettings Logging { get; set; } = new();
+    [JsonPropertyName("startup")] public StartupSettings Startup { get; set => field = value ?? new(); } = new();
+    [JsonPropertyName("panel")] public PanelSettings Panel { get; set => field = value ?? new(); } = new();
+    [JsonPropertyName("logging")] public LoggingSettings Logging { get; set => field = value ?? new(); } = new();
 
     [JsonIgnore]
     public WorkMode Mode

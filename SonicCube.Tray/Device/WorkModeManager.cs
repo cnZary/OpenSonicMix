@@ -393,15 +393,20 @@ public sealed class WorkModeManager
         CancelIdle();
         var cts = new CancellationTokenSource();
         lock (_sync) _idleCts = cts;
-        int seconds = Math.Max(5, _settings.Current.IdleDisconnectSeconds);
-        _ = IdleCountdownAsync(seconds, cts.Token);
+        _ = IdleCountdownAsync(IdleDelay(_settings.Current.IdleDisconnectSeconds), cts.Token);
     }
 
-    private async Task IdleCountdownAsync(int seconds, CancellationToken ct)
+    /// <summary>
+    /// The idle time to use for a value from settings.json: 5 seconds to one day. Task.Delay throws
+    /// for more than about 49 days, and the port would then never be released.
+    /// </summary>
+    internal static TimeSpan IdleDelay(int seconds) => TimeSpan.FromSeconds(Math.Clamp(seconds, 5, 24 * 60 * 60));
+
+    private async Task IdleCountdownAsync(TimeSpan delay, CancellationToken ct)
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(seconds), ct);
+            await Task.Delay(delay, ct);
             // 复查:仍有命令、Panel 打开、模式已切换、或已断开则放弃。
             if (ct.IsCancellationRequested) return;
             if (CurrentMode != WorkMode.LowResource) return;

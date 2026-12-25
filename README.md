@@ -49,7 +49,7 @@ Tray 支持两种工作模式，可在托盘菜单中动态切换:
 | | 低占用模式 | 快速连接模式(默认) |
 |---|---|---|
 | MIDI 连接 | 按需连接 | 保持连接 |
-| 空闲释放 | 60s 无操作自动断开 | 不释放 |
+| 空闲释放 | 60s 无操作自动断开(可用 `settings.json` 中的 `idleDisconnectSeconds` 调整，范围 5 秒～1 天) | 不释放 |
 | 物理拔插重连 | 不监听；连接失效后，下次操作时重新连接；面板打开但未连接时，约每 2 秒查找一次设备 | 自动重连(含约 2 秒内恢复的短暂掉线) |
 | 重连自动动作 | 不可用(设置项置灰) | 可用 |
 
@@ -125,7 +125,7 @@ publish/
 
 ## 配置与日志
 
-- 配置文件:`%AppData%\SonicCubePanel\settings.json`(无法读取时恢复默认值，原文件备份为同目录下的 `settings.damaged-<修改时间>.json`)
+- 配置文件:`%AppData%\SonicCubePanel\settings.json`(无法读取时恢复默认值，原文件备份为同目录下的 `settings.damaged-<修改时间>.json`；仅个别设置为 `null` 时，只有这些设置使用默认值)
 - 托盘日志:`%AppData%\SonicCubePanel\logs\tray.log`(滚动，10MB × 5 份)
 - 面板崩溃日志:`%AppData%\SonicCubePanel\panel_crash.log`(超过 1MB 后轮换为 `panel_crash.old.log`，仅保留一份旧日志)
 

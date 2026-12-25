@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.IO;
+using System.Security.Principal;
 using SonicCube.Shared.Ipc;
 
 namespace SonicCube.Panel.Ipc;
@@ -15,7 +16,7 @@ public sealed class TrayClient : IDisposable
     private bool _disposed;
     private int _disconnectRaised;
     private readonly string _pipeName;
-    public TrayClient() : this(TrayPipeName) { }
+    public TrayClient() : this(TrayPipe.Name) { }
     internal TrayClient(string pipeName) => _pipeName = pipeName;
     private int _requestSeq;
     private readonly Dictionary<string, TaskCompletionSource<IpcMessage>> _pending = new();
@@ -39,10 +40,14 @@ public sealed class TrayClient : IDisposable
     public async Task<bool> ConnectAsync(int timeoutMs = 1500, CancellationToken ct = default)
     {
         if (_disposed) return false;
-        var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous,
+            // Whoever is at the other end must not be able to act with this user's rights.
+            TokenImpersonationLevel.Anonymous);
         try
         {
             await pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
+            // Another user's program may have taken the name; nothing has been sent to it yet.
+            if (!TrayPipe.IsOwnedByCurrentUser(pipe)) { pipe.Dispose(); return false; }
         }
         catch (TimeoutException)
         {
@@ -66,8 +71,6 @@ public sealed class TrayClient : IDisposable
         conn.StartReadLoop();
         return true;
     }
-
-    public const string TrayPipeName = "SonicCubePanel.IPC";
 
     /// <summary>
     /// 确保连接;失败时立即启动 Tray 进程后重连。

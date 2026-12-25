@@ -1,4 +1,8 @@
+using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using SonicCube.Panel.Ipc;
 using SonicCube.Shared.Ipc;
 
@@ -7,6 +11,66 @@ namespace SonicCube.Panel.Tests;
 [TestClass]
 public sealed class TrayClientTests
 {
+    /// <summary>The Windows RPC service's pipe: it exists on every PC, anyone may connect, and a service account owns it.</summary>
+    private const string ForeignPipe = "epmapper";
+
+    [TestMethod]
+    public async Task PipeOfAnotherAccount_IsRefused()
+    {
+        using (var plain = new NamedPipeClientStream(".", ForeignPipe, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous))
+        {
+            await plain.ConnectAsync(3000); // Without the check, connecting works.
+            Assert.IsFalse(TrayPipe.IsOwnedByCurrentUser(plain));
+        }
+        using var client = new TrayClient(ForeignPipe);
+        Assert.IsFalse(await client.ConnectAsync());
+        Assert.IsFalse(client.IsConnected);
+        Assert.IsFalse(await client.EnsureConnectedAsync(trayExePath: null));
+    }
+
+    [TestMethod]
+    public async Task TraysOwnPipe_IsAcceptedAndOnlyOpenToTheCurrentUser()
+    {
+        string name = "soniccube-test-" + Guid.NewGuid().ToString("N");
+        var user = WindowsIdentity.GetCurrent().User!;
+        using var client = new TrayClient(name);
+        for (int pass = 0; pass < 2; pass++) // The Tray creates the pipe again after each Panel.
+        {
+            using var server = TrayPipe.CreateServer(name);
+            var security = server.GetAccessControl();
+            Assert.AreEqual(user, security.GetOwner(typeof(SecurityIdentifier)), "also when running elevated");
+            var rule = security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<PipeAccessRule>().Single();
+            Assert.AreEqual(user, rule.IdentityReference);
+            Assert.ThrowsExactly<IOException>(() => TrayPipe.CreateServer(name).Dispose(), "Nobody can add a second pipe.");
+            var accepted = server.WaitForConnectionAsync();
+            Assert.IsTrue(await client.ConnectAsync());
+            await accepted;
+        }
+    }
+
+    [TestMethod]
+    public async Task ProgramAtTheOtherEnd_CannotActAsTheUser()
+    {
+        string name = "soniccube-test-" + Guid.NewGuid().ToString("N");
+        using var server = TrayPipe.CreateServer(name);
+        var accepted = server.WaitForConnectionAsync();
+        using var client = new TrayClient(name);
+        Assert.IsTrue(await client.ConnectAsync());
+        await accepted;
+        _ = client.GetStateDirectAsync();
+        Assert.AreEqual(1, await server.ReadAsync(new byte[1])); // Windows asks for a read before impersonating.
+        string? actingAs = null;
+        try { actingAs = server.GetImpersonationUserName(); } catch (IOException) { }
+        Assert.AreNotEqual(Environment.UserName, actingAs, ignoreCase: true);
+    }
+
+    [TestMethod]
+    public void PipeName_DiffersPerUserAndSession()
+    {
+        using var process = Process.GetCurrentProcess();
+        Assert.AreEqual($"SonicCubePanel.IPC.{WindowsIdentity.GetCurrent().User}.{process.SessionId}", TrayPipe.Name);
+    }
+
     [TestMethod]
     public async Task DisconnectCompletesPendingRequestPromptly()
     {

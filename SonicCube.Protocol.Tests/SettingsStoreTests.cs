@@ -115,6 +115,48 @@ public sealed class SettingsStoreTests
     }
 
     [TestMethod]
+    [DataRow("language")]
+    [DataRow("workMode")]
+    [DataRow("startup")]
+    [DataRow("panel")]
+    [DataRow("logging")]
+    public void NullSetting_GetsItsDefaultAndTheOthersAreKept(string name)
+    {
+        var path = Path.Combine(_directory, "settings.json");
+        var json = System.Text.Json.Nodes.JsonNode.Parse("""
+            {
+              "language": "zh-CN", "startWithWindows": true, "workMode": "lowResource", "idleDisconnectSeconds": 30,
+              "startup": { "enable48V": true }, "panel": { "alwaysOnTop": true }, "logging": { "maxFiles": 3 }
+            }
+            """)!;
+        json[name] = null;
+        File.WriteAllText(path, json.ToJsonString());
+
+        var store = new SettingsStore(path);
+        store.Load();
+        Check(store);
+        Assert.IsTrue(store.TryApplyUpdate(s => s.Startup.EnableEFX = true, out var error), error);
+        var reopened = new SettingsStore(path);
+        reopened.Load();
+        Check(reopened);
+        Assert.IsTrue(reopened.Current.Startup.EnableEFX);
+        Assert.HasCount(1, Directory.GetFiles(_directory), "The file is readable, so there is nothing to back up.");
+
+        void Check(SettingsStore loaded)
+        {
+            Assert.IsNull(loaded.LoadWarning);
+            var settings = loaded.Current;
+            Assert.IsTrue(settings.StartWithWindows);
+            Assert.AreEqual(30, settings.IdleDisconnectSeconds);
+            Assert.AreEqual(name == "language" ? "auto" : "zh-CN", settings.Language);
+            Assert.AreEqual(name == "workMode" ? WorkMode.FastConnection : WorkMode.LowResource, settings.Mode);
+            Assert.AreEqual(name != "startup", settings.Startup.Enable48V);
+            Assert.AreEqual(name != "panel", settings.Panel.AlwaysOnTop);
+            Assert.AreEqual(name == "logging" ? 5 : 3, settings.Logging.MaxFiles);
+        }
+    }
+
+    [TestMethod]
     public void UnreadableFile_IsNotOverwrittenUntilItCanBeBackedUp()
     {
         const string original = """{"language":"zh-CN"}""";
