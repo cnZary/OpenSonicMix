@@ -1,0 +1,163 @@
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Runtime.Versioning;
+using System.Text.Json;
+using SonicCube.Protocol.Commands;
+using SonicCube.Protocol.Models;
+using SonicCube.Shared.Ipc;
+using SonicCube.Tray.Ipc;
+using SonicCube.Tray.Settings;
+
+namespace SonicCube.Protocol.Tests;
+
+/// <summary>Sends requests to the Tray through a pipe, like the Panel does. Behind it is an emulated device.</summary>
+[TestClass]
+[SupportedOSPlatform("windows")]
+public sealed class IpcServerTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
+
+    [TestMethod]
+    [DataRow("""{"type":"set_work_mode","workMode":"turbo"}""", "bad_param")]
+    [DataRow("""{"type":"set_work_mode","workMode":""}""", "bad_param")]
+    [DataRow("""{"type":"set_work_mode"}""", "bad_param")]
+    [DataRow("""{"type":"update_settings","settings":{"workMode":"turbo"}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"workMode":""}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"language":"xx-YY"}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"language":"en-us"}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"idleDisconnectSeconds":4}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"idleDisconnectSeconds":86401}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings"}""", "bad_settings")]
+    [DataRow("""{"type":"reset_module","module":5}""", "bad_param")] // CAB: the device has it, but there are no defaults for it.
+    [DataRow("""{"type":"reset_module","module":6}""", "bad_param")]
+    [DataRow("""{"type":"reset_module","module":-1}""", "bad_param")]
+    [DataRow("""{"type":"reset_module"}""", "bad_param")]
+    [DataRow("""{"type":"toggle_switch","switch":"0","intValue":1}""", "bad_switch")]
+    [DataRow("""{"type":"toggle_switch","switch":"99","intValue":1}""", "bad_switch")]
+    [DataRow("""{"type":"toggle_switch","switch":"Efx,Monitor","intValue":1}""", "bad_switch")]
+    [DataRow("""{"type":"toggle_switch","switch":"","intValue":1}""", "bad_switch")]
+    [DataRow("""{"type":"toggle_switch","intValue":1}""", "bad_switch")]
+    [DataRow("""{"type":"toggle_switch","switch":"Efx","intValue":2}""", "bad_param")]
+    [DataRow("""{"type":"set_parameter","address":196625,"intValue":1,"floatValue":0.5}""", "bad_param")]
+    [DataRow("""{"type":"set_parameter","address":196625,"intValue":1,"module":1}""", "bad_param")]
+    [DataRow("""{"type":"set_parameter","address":851984,"floatValue":0.5,"module":1,"paramIndex":7}""", "bad_param")]
+    [DataRow("""{"type":"set_parameter","address":196627,"intValue":0}""", "bad_param")] // jumps to the firmware update mode
+    [DataRow("""{"type":"no_such_request"}""", "unknown_type")]
+    public async Task InvalidRequest_IsRefusedAndChangesNothing(string json, string errorCode)
+    {
+        await using var panel = await PanelConnection.OpenAsync();
+        await panel.Rig.Coordinator.DisconnectAsync("test"); // A request that is carried out connects again.
+        string settings = panel.Settings;
+        int writes = panel.Rig.Device.WriteCount, notifications = 0;
+        panel.Rig.Settings.Changed += _ => notifications++;
+
+        var reply = await panel.SendAsync(json);
+
+        Assert.AreEqual(errorCode, reply.ErrorCode);
+        Assert.AreNotEqual(true, reply.Success);
+        await panel.Rig.WaitForAsync(() => !panel.Rig.Coordinator.HasPendingWork, "nothing left to do");
+        Assert.AreEqual(writes, panel.Rig.Device.WriteCount, "Nothing may be sent to the device.");
+        Assert.IsFalse(panel.Rig.Coordinator.IsConnected, "The device must not be opened for it.");
+        Assert.AreEqual(settings, panel.Settings);
+        Assert.AreEqual(0, notifications);
+        Assert.AreEqual(WorkMode.FastConnection, panel.Rig.Settings.Current.Mode);
+    }
+
+    [TestMethod]
+    public async Task ValidRequests_TakeEffect()
+    {
+        await using var panel = await PanelConnection.OpenAsync();
+        var rig = panel.Rig;
+        async Task AcceptedAsync(string json)
+        {
+            var reply = await panel.SendAsync(json);
+            Assert.IsTrue(reply.Success, $"{json}: {reply.ErrorCode} {reply.ErrorDetail}");
+        }
+
+        await AcceptedAsync("""{"type":"set_work_mode","workMode":"lowResource"}""");
+        Assert.AreEqual(WorkMode.LowResource, rig.Settings.Current.Mode);
+        await AcceptedAsync("""{"type":"set_work_mode","workMode":"fastConnection"}""");
+        Assert.AreEqual(WorkMode.FastConnection, rig.Settings.Current.Mode);
+        await AcceptedAsync("""{"type":"update_settings","settings":{"workMode":"lowResource"}}""");
+        Assert.AreEqual(WorkMode.LowResource, rig.Settings.Current.Mode);
+        foreach (string language in new[] { "en-US", "zh-CN", "auto" })
+        {
+            await AcceptedAsync($$$"""{"type":"update_settings","settings":{"language":"{{{language}}}"}}""");
+            Assert.AreEqual(language, rig.Settings.Current.Language);
+        }
+        foreach (int seconds in new[] { 5, 86400 })
+        {
+            await AcceptedAsync($$$"""{"type":"update_settings","settings":{"idleDisconnectSeconds":{{{seconds}}}}}""");
+            Assert.AreEqual(seconds, rig.Settings.Current.IdleDisconnectSeconds);
+        }
+        Assert.AreEqual(WorkMode.LowResource, rig.Settings.Current.Mode, "A field that is not sent stays as it is.");
+
+        // The names the Panel uses.
+        foreach (string name in new[] { "Phantom48V", "Efx", "Monitor", "OnAir", "MasterMute", "Mono" })
+            await AcceptedAsync($$$"""{"type":"toggle_switch","switch":"{{{name}}}","intValue":1}""");
+        Assert.AreEqual(3, rig.Device.Efx + rig.Device.Phantom48V + rig.Device.Mono);
+        await AcceptedAsync("""{"type":"set_parameter","address":196625,"intValue":0}""");
+        Assert.AreEqual(0, rig.Device.Efx);
+        await AcceptedAsync("""{"type":"set_parameter","address":851984,"floatValue":0.5}""");
+        Assert.AreEqual(0.5f, rig.Device.Send0);
+        await AcceptedAsync("""{"type":"set_parameter","module":1,"paramIndex":7,"floatValue":80}""");
+        Assert.AreEqual(80f, rig.Device.FxParameter(FxCatalog.ModuleGraphEq, 7));
+        await AcceptedAsync("""{"type":"reset_module","module":1}""");
+        Assert.AreEqual(50f, rig.Device.FxParameter(FxCatalog.ModuleGraphEq, 7));
+    }
+
+    [TestMethod]
+    [DataRow(196625u, CommandAddress.Efx)]
+    [DataRow(851984u, CommandAddress.Send)]
+    [DataRow(196627u, CommandAddress.SysCommandJump)]
+    public void AddressesInTheRequests_AreTheIntendedOnes(uint written, uint intended) => Assert.AreEqual(intended, written);
+
+    private sealed class PanelConnection : IAsyncDisposable
+    {
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<IpcMessage>> _replies = new();
+        private readonly IpcServer _server;
+        private readonly PipeConnection _pipe;
+        private int _requests;
+        public DeviceWriteTests.Rig Rig { get; }
+        public string Settings => JsonSerializer.Serialize(Rig.Settings.Current, SettingsJsonContext.Default.AppSettings);
+
+        private PanelConnection(DeviceWriteTests.Rig rig, IpcServer server, PipeConnection pipe)
+        {
+            (Rig, _server, _pipe) = (rig, server, pipe);
+            _pipe.MessageReceived += msg => { if (msg.RequestId is { } id) _replies[id].TrySetResult(msg); };
+            _pipe.StartReadLoop();
+        }
+
+        /// <summary>Connects the Panel and waits until the Tray has opened the device for it.</summary>
+        public static async Task<PanelConnection> OpenAsync()
+        {
+            var rig = new DeviceWriteTests.Rig(WorkMode.FastConnection);
+            rig.Device.UseGlobalEqWithOtherValues();
+            string name = "soniccube-ipc-test-" + Guid.NewGuid().ToString("N");
+            var server = new IpcServer(rig.Coordinator, rig.Manager, rig.Settings, name);
+            server.Start();
+            var stream = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            await stream.ConnectAsync((int)Limit.TotalMilliseconds);
+            var panel = new PanelConnection(rig, server, new PipeConnection(stream));
+            await rig.WaitForAsync(() => rig.Coordinator.IsConnected && !rig.Coordinator.HasPendingWork, "the device is connected");
+            return panel;
+        }
+
+        public async Task<IpcMessage> SendAsync(string json)
+        {
+            var request = JsonSerializer.Deserialize(json, IpcJsonContext.Default.IpcMessage)!;
+            request.RequestId = $"r{++_requests}";
+            var reply = _replies[request.RequestId] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await _pipe.SendAsync(request);
+            return await reply.Task.WaitAsync(Limit);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _pipe.Dispose();
+            await Rig.WaitForAsync(() => !Rig.Coordinator.PanelOpen, "the Tray notices that the Panel is gone");
+            _server.Stop();
+            Rig.Dispose();
+        }
+    }
+}

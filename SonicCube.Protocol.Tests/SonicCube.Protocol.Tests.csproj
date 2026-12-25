@@ -29,6 +29,7 @@
     <Compile Include="..\SonicCube.Tray\Device\DeviceCoordinator.cs" Link="Tray\DeviceCoordinator.cs" />
     <Compile Include="..\SonicCube.Tray\Device\ReconnectBackoff.cs" Link="Tray\ReconnectBackoff.cs" />
     <Compile Include="..\SonicCube.Tray\Device\WorkModeManager.cs" Link="Tray\WorkModeManager.cs" />
+    <Compile Include="..\SonicCube.Tray\Ipc\IpcServer.cs" Link="Tray\IpcServer.cs" />
     <Compile Include="..\SonicCube.Tray\Native\Win32.cs" Link="Tray\Win32.cs" />
     <Compile Include="..\SonicCube.Tray\TrayIconInput.cs" Link="Tray\TrayIconInput.cs" />
     <Compile Include="..\SonicCube.Tray\PanelLauncher.cs" Link="Tray\PanelLauncher.cs" />

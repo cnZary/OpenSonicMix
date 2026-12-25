@@ -1,5 +1,7 @@
 using System.IO.Pipes;
+using System.Runtime.Versioning;
 using SonicCube.Protocol.Commands;
+using SonicCube.Protocol.Models;
 using SonicCube.Shared.Ipc;
 using SonicCube.Tray.Device;
 using SonicCube.Tray.Settings;
@@ -9,12 +11,15 @@ namespace SonicCube.Tray.Ipc;
 /// <summary>
 /// Tray 的 Named Pipe Server(见需求第九节)。
 /// 仅当前用户可连接;单 Panel 客户端;支持快照 + 订阅 + 电平合并最新值广播。
+/// A request that is not fully understood is refused as a whole and changes nothing.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class IpcServer
 {
     private readonly DeviceCoordinator _coordinator;
     private readonly WorkModeManager _modeManager;
     private readonly SettingsStore _settings;
+    private readonly string _pipeName;
 
     private readonly object _sync = new();
     // Capture, version and enqueue together. Connection transitions and device updates
@@ -30,8 +35,10 @@ public sealed class IpcServer
     private float[]? _pendingMeters;
     private int _meterBroadcastBusy;
 
-    public IpcServer(DeviceCoordinator coordinator, WorkModeManager modeManager, SettingsStore settings)
+    /// <param name="pipeName">Only for tests, which must not use the pipe of a running Tray.</param>
+    public IpcServer(DeviceCoordinator coordinator, WorkModeManager modeManager, SettingsStore settings, string? pipeName = null)
     {
+        _pipeName = pipeName ?? TrayPipe.Name;
         _coordinator = coordinator;
         _modeManager = modeManager;
         _settings = settings;
@@ -55,7 +62,7 @@ public sealed class IpcServer
             NamedPipeServerStream? pipe = null;
             try
             {
-                pipe = TrayPipe.CreateServer(TrayPipe.Name);
+                pipe = TrayPipe.CreateServer(_pipeName);
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 var conn = new PipeConnection(pipe);
                 pipe = null; // 所有权移交
@@ -164,7 +171,9 @@ public sealed class IpcServer
 
     private void HandleToggle(PipeConnection conn, IpcMessage msg, CancellationToken cancellationToken)
     {
-        if (!Enum.TryParse<QuickSwitch>(msg.Switch, ignoreCase: true, out var sw))
+        // Compare the names: Enum.TryParse alone also reads "0" (the 48V switch) and lists such as "Efx,Monitor".
+        if (!Enum.GetNames<QuickSwitch>().Contains(msg.Switch, StringComparer.OrdinalIgnoreCase)
+            || !Enum.TryParse<QuickSwitch>(msg.Switch, ignoreCase: true, out var sw))
         {
             Logging.Logger.Warn("IPC", $"无效开关: '{msg.Switch ?? "(null)"}'");
             _ = SendErrorAsync(conn, msg.RequestId, "bad_switch", "无效开关");
@@ -184,12 +193,12 @@ public sealed class IpcServer
     }
 
     // Validate before queuing: a rejected write must not open the device or reset the idle timer.
-    // The branch order matches HandleSetParameter, so the checked fields are the ones that are sent.
+    // With more fields than one write needs, it is unclear which value is meant.
     private static bool IsParameterAllowed(IpcMessage msg) => msg switch
     {
-        { Address: { } address, IntValue: { } value } => ParameterGuard.IsAllowed(address, value),
-        { Address: { } address, FloatValue: { } value } => ParameterGuard.IsAllowed(address, value),
-        { Module: { } module, ParamIndex: { } index, FloatValue: { } value } => ParameterGuard.IsFxParameterAllowed(module, index, value),
+        { Address: { } address, IntValue: { } value, FloatValue: null, Module: null, ParamIndex: null } => ParameterGuard.IsAllowed(address, value),
+        { Address: { } address, FloatValue: { } value, IntValue: null, Module: null, ParamIndex: null } => ParameterGuard.IsAllowed(address, value),
+        { Module: { } module, ParamIndex: { } index, FloatValue: { } value, Address: null, IntValue: null } => ParameterGuard.IsFxParameterAllowed(module, index, value),
         _ => false,
     };
 
@@ -216,8 +225,12 @@ public sealed class IpcServer
 
     private void HandleSetWorkMode(PipeConnection conn, IpcMessage msg)
     {
-        var mode = string.Equals(msg.WorkMode, "fastConnection", StringComparison.OrdinalIgnoreCase)
-            ? WorkMode.FastConnection : WorkMode.LowResource;
+        if (!AppSettings.TryParseMode(msg.WorkMode, out var mode))
+        {
+            Logging.Logger.Warn("IPC", $"无效工作模式: '{msg.WorkMode ?? "(null)"}'");
+            _ = SendErrorAsync(conn, msg.RequestId, "bad_param", "无效工作模式");
+            return;
+        }
         if (RequestBudget(msg) <= TimeSpan.Zero) { _ = ReplyAsync(conn, msg.RequestId, false, "timeout"); return; }
         bool saved = _modeManager.TrySetMode(mode, out var error);
         _ = ReplyAsync(conn, msg.RequestId, saved, saved ? null : "settings_save", error);
@@ -225,12 +238,14 @@ public sealed class IpcServer
 
     private void HandleResetModule(PipeConnection conn, IpcMessage msg, CancellationToken cancellationToken)
     {
-        if (!msg.Module.HasValue)
+        // Before queuing, for the same reason as above.
+        if (msg.Module is not { } module || FxCatalog.GetModule(module) is null)
         {
-            _ = SendErrorAsync(conn, msg.RequestId, "bad_param", "缺少 module");
+            Logging.Logger.Warn("IPC", $"无效模块重置: module={msg.Module?.ToString() ?? "(null)"}");
+            _ = SendErrorAsync(conn, msg.RequestId, "bad_param", "缺少 module 或未知模块");
             return;
         }
-        _ = FinishCommandAsync(conn, msg, _coordinator.ResetModuleAsync(msg.Module.Value, ActionSource.ManualPanel, RequestBudget(msg), cancellationToken));
+        _ = FinishCommandAsync(conn, msg, _coordinator.ResetModuleAsync(module, ActionSource.ManualPanel, RequestBudget(msg), cancellationToken));
     }
 
     private void HandleUpdateSettings(PipeConnection conn, IpcMessage msg)

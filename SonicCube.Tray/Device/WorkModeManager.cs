@@ -400,7 +400,7 @@ public sealed class WorkModeManager
     /// The idle time to use for a value from settings.json: 5 seconds to one day. Task.Delay throws
     /// for more than about 49 days, and the port would then never be released.
     /// </summary>
-    internal static TimeSpan IdleDelay(int seconds) => TimeSpan.FromSeconds(Math.Clamp(seconds, 5, 24 * 60 * 60));
+    internal static TimeSpan IdleDelay(int seconds) => TimeSpan.FromSeconds(Math.Clamp(seconds, AppSettings.MinIdleSeconds, AppSettings.MaxIdleSeconds));
 
     private async Task IdleCountdownAsync(TimeSpan delay, CancellationToken ct)
     {

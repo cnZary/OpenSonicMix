@@ -754,15 +754,14 @@ public sealed class DeviceCoordinator
         EnqueueAndWaitAsync(ct => RunOnDeviceAsync(source, async _ =>
         {
             var s = _session!;
-            if ((uint)module >= (uint)PresetState.ModuleCount)
-                return CommandResult.Fail("bad_param", $"模块号越界: {module}");
+            // Checked before anything is switched off: the device also has a module without defaults (CAB).
+            var mod = FxCatalog.GetModule(module);
+            if (mod is null) return CommandResult.Fail("bad_param", $"未知模块: {module}");
 
             // 先关开关,后续写参即便丢包也不影响听感。
             var off = await WriteFxModuleEnableAsync(module, 0, ct).ConfigureAwait(false);
             if (!off.Success) return off;
 
-            var mod = FxCatalog.GetModule(module);
-            if (mod is null) return CommandResult.Fail("bad_param", $"未知模块: {module}");
             var alg = FxCatalog.FindAlgorithm(module, s.Preset.FxAlg[module]);
             var defs = alg is not null ? alg.Params
                 : mod.Algorithms.SelectMany(a => a.Params).ToArray();

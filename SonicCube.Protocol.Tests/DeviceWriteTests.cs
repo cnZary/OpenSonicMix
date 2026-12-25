@@ -66,6 +66,23 @@ public sealed class DeviceWriteTests
     }
 
     [TestMethod]
+    [DataRow(-1)]
+    [DataRow(5)] // CAB: the device has this module, but there are no defaults for it.
+    [DataRow(6)]
+    public async Task ModuleReset_WithoutDefaultsLeavesTheModuleAlone(int module)
+    {
+        using var device = new EmulatedDevice();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.ResetModuleAsync(module, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.AreEqual("bad_param", r.ErrorCode);
+            Assert.AreEqual(0, device.WriteCount);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
     public async Task ModuleReset_SendsOnlyLostParametersAgain()
     {
         var sent = new int[PresetState.ParamsPerModule];
@@ -470,7 +487,7 @@ public sealed class DeviceWriteTests
     }
 
     /// <summary>A coordinator and manager with every automatic action enabled. The ports count as present unless told otherwise.</summary>
-    private sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         private readonly string _directory = Path.Combine(Path.GetTempPath(), "soniccube-test-" + Guid.NewGuid().ToString("N"));
         private volatile bool _present = true;
@@ -781,7 +798,7 @@ public sealed class DeviceWriteTests
     }
 
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
-    private sealed class EmulatedDevice : IDisposable
+    internal sealed class EmulatedDevice : IDisposable
     {
         private const int AlgorithmOffset = 16;
         private const int FxOffset = AlgorithmOffset + 6 * 4;

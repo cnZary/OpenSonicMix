@@ -18,6 +18,9 @@ public enum WorkMode
 /// </summary>
 public sealed class AppSettings
 {
+    /// <summary>Limits for <see cref="IdleDisconnectSeconds"/>. A file edited by hand can still hold other values.</summary>
+    public const int MinIdleSeconds = 5, MaxIdleSeconds = 24 * 60 * 60;
+
     [JsonPropertyName("version")] public int Version { get; set; } = 1;
     [JsonPropertyName("language")] public string Language { get; set => field = value ?? "auto"; } = "auto";
     [JsonPropertyName("startWithWindows")] public bool StartWithWindows { get; set; } = false;
@@ -33,6 +36,13 @@ public sealed class AppSettings
         get => string.Equals(WorkModeValue, "fastConnection", StringComparison.OrdinalIgnoreCase)
             ? WorkMode.FastConnection : WorkMode.LowResource;
         set => WorkModeValue = value == WorkMode.FastConnection ? "fastConnection" : "lowResource";
+    }
+
+    /// <summary>Reads the name of a work mode. Unlike <see cref="Mode"/>, it does not take an unknown name for low-resource mode.</summary>
+    public static bool TryParseMode(string? name, out WorkMode mode)
+    {
+        mode = string.Equals(name, "fastConnection", StringComparison.OrdinalIgnoreCase) ? WorkMode.FastConnection : WorkMode.LowResource;
+        return mode == WorkMode.FastConnection || string.Equals(name, "lowResource", StringComparison.OrdinalIgnoreCase);
     }
 }
 

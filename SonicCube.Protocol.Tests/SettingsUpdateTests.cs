@@ -85,6 +85,21 @@ public sealed class SettingsUpdateTests
     }
 
     [TestMethod]
+    [DataRow("turbo", null, null, "workMode='turbo'")]
+    [DataRow(null, "xx-YY", null, "language='xx-YY'")]
+    [DataRow(null, null, -1, "idleDisconnectSeconds=-1")]
+    public void InvalidSetting_IsReportedAndNotEvenAutostartIsChanged(string? mode, string? language, int? idleSeconds, string expected)
+    {
+        var store = StoreWithAutostart(false);
+        string before = File.ReadAllText(_path);
+        var dto = new SettingsDto { StartWithWindows = true, WorkMode = mode, Language = language, IdleDisconnectSeconds = idleSeconds };
+        Assert.AreEqual("bad_settings", SettingsUpdate.Apply(store, dto, Allowed, out var error));
+        StringAssert.Contains(error, expected);
+        Assert.AreEqual(before, File.ReadAllText(_path));
+        Assert.IsEmpty(_autostartCalls);
+    }
+
+    [TestMethod]
     public void FailedSave_RestoresTheAutostartEntry()
     {
         var store = StoreWithAutostart(false);
