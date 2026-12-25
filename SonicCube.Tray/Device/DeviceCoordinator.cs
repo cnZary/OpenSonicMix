@@ -56,6 +56,18 @@ public sealed class DeviceCoordinator
         public int MonoSw { get; set; }
         /// <summary>是否已有有效数据(从未成功连接过则为 false)。</summary>
         public bool HasData { get; set; }
+
+        /// <summary>Whether the tray menu shows this switch as on.</summary>
+        public bool IsOn(QuickSwitch sw) => HasData && 1 == sw switch
+        {
+            QuickSwitch.Phantom48V => Phantom48V,
+            QuickSwitch.Efx => Efx,
+            QuickSwitch.Monitor => Monitor,
+            QuickSwitch.OnAir => OnAir,
+            QuickSwitch.MasterMute => MasterMute,
+            QuickSwitch.Mono => MonoSw,
+            _ => 0,
+        };
     }
 
     // 会话存活期间的最新状态 + 断开前最后一次快照
@@ -338,14 +350,24 @@ public sealed class DeviceCoordinator
     /// 执行快速开关 Toggle(见 7.2):读当前有效状态 → 计算目标 → 发送 → 等回包 → 验证 → 更新缓存。
     /// 每次点击均按入队顺序执行。MONO 走 PHASE 联动组合。
     /// </summary>
-    public Task<CommandResult> ToggleSwitchAsync(QuickSwitch sw, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    public Task<CommandResult> ToggleSwitchAsync(QuickSwitch sw, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        ChangeSwitchAsync(sw, null, source, timeout, cancellationToken);
+
+    /// <summary>
+    /// Turns a quick switch on or off. The tray menu uses this instead of toggling: while disconnected it shows
+    /// the last known state, and toggling a switch that has changed since would do the opposite of the click.
+    /// </summary>
+    public Task<CommandResult> SetSwitchAsync(QuickSwitch sw, bool on, ActionSource source, TimeSpan? timeout = null) =>
+        ChangeSwitchAsync(sw, on ? 1 : 0, source, timeout, CancellationToken.None);
+
+    private Task<CommandResult> ChangeSwitchAsync(QuickSwitch sw, int? target, ActionSource source, TimeSpan? timeout, CancellationToken cancellationToken)
     {
         return EnqueueAndWaitAsync(async ct =>
         {
-            Logging.Logger.Info("Cmd", $"Toggle {sw} 开始 (source={source}, connected={IsConnected})");
+            Logging.Logger.Info("Cmd", $"Toggle {sw} 开始 (source={source}, connected={IsConnected}, target={target?.ToString() ?? "toggle"})");
             var c = await EnsureConnectedInternalAsync(source, ct).ConfigureAwait(false);
             if (!c.Success) return c;
-            return await DoToggleAsync(sw, ct).ConfigureAwait(false);
+            return await DoToggleAsync(sw, target, ct).ConfigureAwait(false);
         }, timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
     }
     private Task<CommandResult> EnsureConnectedInternalAsync(ActionSource source, CancellationToken ct) =>
@@ -353,9 +375,9 @@ public sealed class DeviceCoordinator
             ? Task.FromResult(CommandResult.Ok())
             : ConnectCoreAsync(source, ct);
 
-    private async Task<CommandResult> DoToggleAsync(QuickSwitch sw, CancellationToken ct)
+    private async Task<CommandResult> DoToggleAsync(QuickSwitch sw, int? wanted, CancellationToken ct)
     {
-        if (sw == QuickSwitch.Mono) return await ToggleMonoAsync(ct).ConfigureAwait(false);
+        if (sw == QuickSwitch.Mono) return await ToggleMonoAsync(wanted, ct).ConfigureAwait(false);
         (uint address, string name) = sw switch
         {
             QuickSwitch.Phantom48V => (CommandAddress.Phantom48V, "48V"),
@@ -368,7 +390,9 @@ public sealed class DeviceCoordinator
         if (address == 0) return CommandResult.Fail("unknown", "未知开关");
         _userChangeEpochs[address] = ConnectEpoch; // Only the user toggles switches.
 
-        int target = ReadCurrentInt(address) == 1 ? 0 : 1;
+        int current = ReadCurrentInt(address);
+        int target = wanted ?? (current == 1 ? 0 : 1);
+        if (current == target) return CommandResult.Ok();
         var r = await WriteIntVerifiedAsync(address, target, ct).ConfigureAwait(false);
         if (!r.Success) return r;
         // A reply can also carry a value other than the one requested.
@@ -379,11 +403,12 @@ public sealed class DeviceCoordinator
     /// MONO 联动(见 7.2):开 = MONO=1 + 两通道 PHASE=0;关 = MONO=0 + PHASE -50/+50。
     /// 保持顺序;部分失败时记录并返回失败。
     /// </summary>
-    private async Task<CommandResult> ToggleMonoAsync(CancellationToken ct)
+    private async Task<CommandResult> ToggleMonoAsync(int? wanted, CancellationToken ct)
     {
         var s = _session!;
         int cur = s.Preset.MonoSw;
-        int target = cur == 1 ? 0 : 1;
+        int target = wanted ?? (cur == 1 ? 0 : 1);
+        if (cur == target) return CommandResult.Ok();
         // MONO 是 int 开关,等设备确认回包。
         var r = await WriteIntVerifiedAsync(CommandAddress.Mono, target, ct).ConfigureAwait(false);
         if (!r.Success) return r;

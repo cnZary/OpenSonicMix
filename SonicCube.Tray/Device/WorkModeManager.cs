@@ -27,6 +27,9 @@ public sealed class WorkModeManager
     private DeviceCoordinator.SwitchStateSnapshot? _beforeSleep;
     private long _wakeEpoch = -1;
 
+    // Pauses before repeating automatic actions that the device did not accept.
+    private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+
     public WorkMode CurrentMode => _settings.Current.Mode;
 
     public WorkModeManager(DeviceCoordinator coordinator, SettingsStore settings)
@@ -74,7 +77,7 @@ public sealed class WorkModeManager
                 var c = await _coordinator.EnsureConnectedAsync(ActionSource.Startup, TimeSpan.FromSeconds(10));
                 if (c.Success)
                 {
-                    await ExecuteStartupActionsOnceAsync(ActionSource.Startup);
+                    await ExecuteStartupActionsOnceAsync(ActionSource.Startup, ct);
                     return;
                 }
                 try { await Task.Delay(2000, ct); } catch { return; }
@@ -84,22 +87,45 @@ public sealed class WorkModeManager
     }
 
     /// <summary>执行已启用的启动动作(每个进程周期仅一次;48V 需授权)。</summary>
-    private async Task ExecuteStartupActionsOnceAsync(ActionSource source)
+    private async Task ExecuteStartupActionsOnceAsync(ActionSource source, CancellationToken ct)
     {
         if (_startupActionsDone && source == ActionSource.Startup) return;
         if (source == ActionSource.Startup) _startupActionsDone = true;
-        await ExecuteStartupActionsAsync(source);
+        await ExecuteStartupActionsAsync(source, ct);
+    }
+
+    /// <summary>
+    /// Runs the automatic actions and repeats them a few times if the device did not accept them. Stops when the
+    /// connection changes, because a new one has its own actions, or when the work mode changes (ct).
+    /// </summary>
+    private async Task ExecuteStartupActionsAsync(ActionSource source, CancellationToken ct, DeviceCoordinator.SwitchStateSnapshot? beforeSleep = null)
+    {
+        long epoch = _coordinator.ConnectEpoch;
+        for (int attempt = 0; !ct.IsCancellationRequested; attempt++)
+        {
+            if (await TryStartupActionsAsync(source, beforeSleep)) return;
+            if (attempt == RetryDelays.Length)
+            {
+                Logging.Logger.Warn("Auto", $"自动动作多次失败,不再重试 (source={source})");
+                return;
+            }
+            try { await Task.Delay(RetryDelays[attempt], ct); } catch (OperationCanceledException) { return; }
+            if (!_coordinator.IsConnected || _coordinator.ConnectEpoch != epoch) return;
+        }
     }
 
     /// <summary>核心:读取当前状态,对未开启且已授权的目标写入 1 并验证回包。</summary>
-    private async Task ExecuteStartupActionsAsync(ActionSource source, DeviceCoordinator.SwitchStateSnapshot? beforeSleep = null)
+    /// <returns>False if a write failed and is worth repeating.</returns>
+    private async Task<bool> TryStartupActionsAsync(ActionSource source, DeviceCoordinator.SwitchStateSnapshot? beforeSleep)
     {
+        static bool Settled(CommandResult r) => r.Success || r.ErrorCode == "user_changed";
+        bool settled = true;
         var s = _settings.Current.Startup;
         var session = _coordinator.Session;
         if (session == null || !_coordinator.IsConnected)
         {
             Logging.Logger.Warn("Auto", $"执行启动动作时未连接 (source={source})");
-            return;
+            return true;
         }
 
         // EFX
@@ -113,6 +139,7 @@ public sealed class WorkModeManager
             {
                 var r = await _coordinator.SetParameterAsync(Protocol.Commands.CommandAddress.Efx, 1, source);
                 Logging.Logger.Info("Auto", $"EFX 自动开启 (source={source}) → {(r.Success ? "成功" : r.ErrorCode)}");
+                settled &= Settled(r);
             }
         }
 
@@ -129,8 +156,10 @@ public sealed class WorkModeManager
             {
                 var r = await _coordinator.SetParameterAsync(Protocol.Commands.CommandAddress.Phantom48V, 1, source);
                 Logging.Logger.Info("Auto", $"48V 自动开启 (source={source}) → {(r.Success ? "成功" : r.ErrorCode)}");
+                settled &= Settled(r);
             }
         }
+        return settled;
     }
 
     // ── 快速连接模式发现 / 重连 ─────────────────────────────
@@ -146,8 +175,9 @@ public sealed class WorkModeManager
             var c = await _coordinator.EnsureConnectedAsync(ActionSource.Startup, TimeSpan.FromSeconds(10));
             if (c.Success)
             {
-                await ExecuteStartupActionsOnceAsync(ActionSource.Startup);
                 _reconnectPendingInitial = false;
+                // Not awaited: repeating a failed action must not hold up the monitor loop.
+                _ = ExecuteStartupActionsOnceAsync(ActionSource.Startup, ct);
             }
             // 进入持续监控(重连循环由 OnDisconnected 驱动 + 低频扫描)。
             _ = MonitorLoopAsync(ct);
@@ -177,7 +207,7 @@ public sealed class WorkModeManager
                 backoff.Reset();
                 // The Panel or a manual command may have made this connection instead of this loop.
                 long lost = Volatile.Read(ref _lostEpoch);
-                if (_reconnectPendingInitial || (lost >= 0 && _coordinator.ConnectEpoch > lost)) OnReconnected();
+                if (_reconnectPendingInitial || (lost >= 0 && _coordinator.ConnectEpoch > lost)) OnReconnected(ct);
             }
             else if (!_coordinator.HasPendingWork)
             {
@@ -192,7 +222,7 @@ public sealed class WorkModeManager
                     if (c.Success)
                     {
                         backoff.Reset();
-                        OnReconnected();
+                        OnReconnected(ct);
                     }
                     else
                     {
@@ -205,7 +235,7 @@ public sealed class WorkModeManager
     }
 
     /// <summary>可信「离线→在线」转换后的处理:状态同步已在握手内完成;按需执行重连自动动作。</summary>
-    private void OnReconnected()
+    private void OnReconnected(CancellationToken ct)
     {
         var s = _settings.Current;
         long epoch = _coordinator.ConnectEpoch;
@@ -219,7 +249,7 @@ public sealed class WorkModeManager
         {
             _reconnectPendingInitial = false;
             Logging.Logger.Info("Auto", $"设备首次上线(epoch={epoch}),执行启动自动动作");
-            _ = ExecuteStartupActionsOnceAsync(ActionSource.Startup);
+            _ = ExecuteStartupActionsOnceAsync(ActionSource.Startup, ct);
             return;
         }
 
@@ -228,7 +258,7 @@ public sealed class WorkModeManager
             Logging.Logger.Info("Auto", $"设备重连(epoch={epoch}),执行重连自动动作");
             DeviceCoordinator.SwitchStateSnapshot? beforeSleep;
             lock (_sync) beforeSleep = epoch == _wakeEpoch ? _beforeSleep : null;
-            _ = ExecuteStartupActionsAsync(ActionSource.DeviceReconnect, beforeSleep);
+            _ = ExecuteStartupActionsAsync(ActionSource.DeviceReconnect, ct, beforeSleep);
         }
         else
         {

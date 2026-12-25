@@ -154,7 +154,7 @@ public sealed class DeviceWriteTests
         async Task ReconnectAsync()
         {
             Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.DeviceReconnect).WaitAsync(Limit)).Success);
-            typeof(WorkModeManager).GetMethod("OnReconnected", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, null);
+            typeof(WorkModeManager).GetMethod("OnReconnected", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(manager, [CancellationToken.None]);
             // The automatic actions queue one write after the other, so wait until they have settled.
             for (int quiet = 0; quiet < 6; quiet = coordinator.HasPendingWork ? 0 : quiet + 1) await Task.Delay(50);
         }
@@ -261,6 +261,114 @@ public sealed class DeviceWriteTests
         }
     }
 
+    [TestMethod]
+    [DataRow(WorkMode.FastConnection, "nothing", 1, 1)]
+    [DataRow(WorkMode.LowResource, "nothing", 1, 1)]
+    [DataRow(WorkMode.FastConnection, "user turns 48V off", 0, 1)]
+    [DataRow(WorkMode.FastConnection, "mode switch", 0, 0)]
+    [DataRow(WorkMode.LowResource, "mode switch", 0, 0)]
+    [DataRow(WorkMode.FastConnection, "settings turned off", 0, 0)]
+    [DataRow(WorkMode.FastConnection, "reconnect", 0, 0)]
+    [DataRow(WorkMode.FastConnection, "unplugged", 0, 0)]
+    public async Task FailedStartupActions_AreRetriedUnlessSomethingChanges(WorkMode mode, string meanwhile, int expected48V, int expectedEfx)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "soniccube-test-" + Guid.NewGuid().ToString("N"));
+        using var device = new EmulatedDevice { IgnoredWrites = int.MaxValue, DropWriteReplies = true };
+        bool present = true, lost = false;
+        var coordinator = new DeviceCoordinator(
+            () => Volatile.Read(ref present) ? device.OpenSession() : throw new MidiException("not present"),
+            () => Volatile.Read(ref present));
+        coordinator.Disconnected += () => Volatile.Write(ref lost, true);
+        var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
+        settings.ApplyUpdate(s =>
+        {
+            s.Mode = mode;
+            s.Startup.EnableEFX = s.Startup.Enable48V = s.Startup.PhantomPowerConsent = true;
+            s.Startup.ReapplyOnReconnect = false; // Only the startup actions are wanted here.
+        });
+        var manager = new WorkModeManager(coordinator, settings);
+        try
+        {
+            manager.Start();
+            // Each action sends its write three times before giving up.
+            var deadline = DateTime.UtcNow + Limit;
+            while (Volatile.Read(ref device.WriteCount) < 6 || coordinator.HasPendingWork)
+            {
+                Assert.IsTrue(DateTime.UtcNow < deadline, "both actions fail first");
+                await Task.Delay(20);
+            }
+            Assert.AreEqual(0, device.Phantom48V + device.Efx);
+
+            if (meanwhile == "unplugged") Volatile.Write(ref present, false);
+            else
+            {
+                device.IgnoredWrites = 0;
+                device.DropWriteReplies = false;
+            }
+            if (meanwhile == "user turns 48V off")
+                Assert.IsTrue((await coordinator.SetSwitchAsync(QuickSwitch.Phantom48V, false, ActionSource.ManualTray).WaitAsync(Limit)).Success);
+            else if (meanwhile == "mode switch")
+                manager.SetMode(mode == WorkMode.LowResource ? WorkMode.FastConnection : WorkMode.LowResource);
+            else if (meanwhile == "settings turned off")
+                settings.ApplyUpdate(s => s.Startup.EnableEFX = s.Startup.Enable48V = false);
+            else if (meanwhile == "reconnect")
+            {
+                await coordinator.DisconnectAsync("test").WaitAsync(Limit);
+                Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            }
+
+            await Task.Delay(3500); // The first retry comes after 2 seconds.
+            Assert.AreEqual(expected48V, device.Phantom48V, "48V");
+            Assert.AreEqual(expectedEfx, device.Efx, "EFX");
+            if (meanwhile == "unplugged") Assert.IsTrue(lost, "Retrying must not keep the monitor loop from noticing this.");
+        }
+        finally
+        {
+            manager.Shutdown();
+            coordinator.Shutdown();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(QuickSwitch.Phantom48V)]
+    [DataRow(QuickSwitch.Efx)]
+    [DataRow(QuickSwitch.Monitor)]
+    [DataRow(QuickSwitch.OnAir)]
+    [DataRow(QuickSwitch.MasterMute)]
+    [DataRow(QuickSwitch.Mono)]
+    public async Task MenuClick_SetsTheOppositeOfWhatTheMenuShowed(QuickSwitch sw)
+    {
+        using var device = new EmulatedDevice();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        // MONO also moves the channel phases, which this device does not store, so only its switch is checked.
+        Task ClickAsync(DeviceCoordinator.SwitchStateSnapshot shown) =>
+            coordinator.SetSwitchAsync(sw, !shown.IsOn(sw), ActionSource.ManualTray).WaitAsync(Limit);
+        try
+        {
+            // Nothing is known before the first connection, so the menu shows the switch as off.
+            Assert.IsFalse(coordinator.GetSwitchStates().IsOn(sw));
+            await ClickAsync(coordinator.GetSwitchStates());
+            Assert.IsTrue(coordinator.GetSwitchStates().IsOn(sw));
+
+            // The port is released, then the switch is turned off on the device itself.
+            await coordinator.DisconnectAsync("idle").WaitAsync(Limit);
+            device.TurnEverythingOff();
+            var shown = coordinator.GetSwitchStates();
+            Assert.IsTrue(shown.IsOn(sw), "The menu still shows the last known state.");
+            int writes = device.WriteCount;
+            await ClickAsync(shown);
+            Assert.IsFalse(coordinator.GetSwitchStates().IsOn(sw), "Clicking a switch shown as on must never turn it on.");
+            Assert.AreEqual(writes, device.WriteCount, "The device is already in the wanted state.");
+
+            // Clicking twice before the menu could update means the same thing twice.
+            shown = coordinator.GetSwitchStates();
+            await Task.WhenAll(ClickAsync(shown), ClickAsync(shown));
+            Assert.IsTrue(coordinator.GetSwitchStates().IsOn(sw));
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
     private sealed class EmulatedDevice : IDisposable
     {
@@ -277,6 +385,12 @@ public sealed class DeviceWriteTests
         public int Efx { get => Volatile.Read(ref _global[2]); set => Volatile.Write(ref _global[2], (byte)value); }
         public int Phantom48V { get => Volatile.Read(ref _global[1]); set => Volatile.Write(ref _global[1], (byte)value); }
         public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
+
+        public void TurnEverythingOff()
+        {
+            Array.Clear(_global);
+            _preset[MonoOffset] = 0;
+        }
 
         public DeviceSession OpenSession()
         {
@@ -332,6 +446,15 @@ public sealed class DeviceWriteTests
                     return null;
                 case CommandAddress.Mono:
                     if (applied) _preset[MonoOffset] = data[0];
+                    break;
+                case CommandAddress.Monitor:
+                    if (applied) _global[4] = data[0];
+                    break;
+                case CommandAddress.OnAir:
+                    if (applied) _global[5] = data[0];
+                    break;
+                case CommandAddress.MasterMute:
+                    if (applied) _global[6] = data[0];
                     break;
                 case CommandAddress.Efx:
                     if (applied) Efx = data[0];

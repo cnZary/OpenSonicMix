@@ -162,7 +162,7 @@ internal sealed class TrayApplication : IDisposable
                 return IntPtr.Zero;
 
             case Win32.WM_COMMAND:
-                HandleCommand(wParam.ToInt32() & 0xFFFF);
+                HandleCommand(wParam.ToInt32() & 0xFFFF, _coordinator.GetSwitchStates());
                 return IntPtr.Zero;
 
             case Win32.WM_POWERBROADCAST:
@@ -207,21 +207,21 @@ internal sealed class TrayApplication : IDisposable
 
         // 六个快速开关:已连接=实时勾选;低占用空闲=断开前最后状态;未连接过=全不勾。
         var sw = _coordinator.GetSwitchStates();
-        void AddSwitch(int cmdId, Localization.TrayStrings.Key key, int state)
+        void AddSwitch(int cmdId, Localization.TrayStrings.Key key, QuickSwitch quickSwitch)
         {
             uint flags = Win32.MF_STRING;
-            if (sw.HasData && state == 1)
+            if (sw.IsOn(quickSwitch))
                 flags |= (uint)Win32.MF_CHECKED;
             else
                 flags |= (uint)Win32.MF_UNCHECKED;
             Win32.AppendMenu(menu, flags, (IntPtr)cmdId, S(key));
         }
-        AddSwitch(Cmd48V, Localization.TrayStrings.Key.Switch48V, sw.Phantom48V);
-        AddSwitch(CmdEfx, Localization.TrayStrings.Key.SwitchEFX, sw.Efx);
-        AddSwitch(CmdMonitor, Localization.TrayStrings.Key.SwitchMonitor, sw.Monitor);
-        AddSwitch(CmdOnAir, Localization.TrayStrings.Key.SwitchOnAir, sw.OnAir);
-        AddSwitch(CmdMasterMute, Localization.TrayStrings.Key.SwitchMasterMute, sw.MasterMute);
-        AddSwitch(CmdMono, Localization.TrayStrings.Key.SwitchMono, sw.MonoSw);
+        AddSwitch(Cmd48V, Localization.TrayStrings.Key.Switch48V, QuickSwitch.Phantom48V);
+        AddSwitch(CmdEfx, Localization.TrayStrings.Key.SwitchEFX, QuickSwitch.Efx);
+        AddSwitch(CmdMonitor, Localization.TrayStrings.Key.SwitchMonitor, QuickSwitch.Monitor);
+        AddSwitch(CmdOnAir, Localization.TrayStrings.Key.SwitchOnAir, QuickSwitch.OnAir);
+        AddSwitch(CmdMasterMute, Localization.TrayStrings.Key.SwitchMasterMute, QuickSwitch.MasterMute);
+        AddSwitch(CmdMono, Localization.TrayStrings.Key.SwitchMono, QuickSwitch.Mono);
         Win32.AppendMenu(menu, Win32.MF_SEPARATOR, IntPtr.Zero, null);
 
         // 工作模式子菜单(单选)。
@@ -246,21 +246,21 @@ internal sealed class TrayApplication : IDisposable
         Win32.DestroyMenu(menu);
         Win32.PostMessage(_hwnd, Win32.WM_NULL, IntPtr.Zero, IntPtr.Zero);
 
-        if (cmd != 0) HandleCommand(cmd);
+        if (cmd != 0) HandleCommand(cmd, sw);
     }
 
     private static string S(Localization.TrayStrings.Key k) => Localization.TrayStrings.Get(k);
 
-    private void HandleCommand(int cmd)
+    private void HandleCommand(int cmd, DeviceCoordinator.SwitchStateSnapshot shown)
     {
         switch (cmd)
         {
-            case Cmd48V: ToggleSwitch(QuickSwitch.Phantom48V); break;
-            case CmdEfx: ToggleSwitch(QuickSwitch.Efx); break;
-            case CmdMonitor: ToggleSwitch(QuickSwitch.Monitor); break;
-            case CmdOnAir: ToggleSwitch(QuickSwitch.OnAir); break;
-            case CmdMasterMute: ToggleSwitch(QuickSwitch.MasterMute); break;
-            case CmdMono: ToggleSwitch(QuickSwitch.Mono); break;
+            case Cmd48V: ToggleSwitch(QuickSwitch.Phantom48V, shown); break;
+            case CmdEfx: ToggleSwitch(QuickSwitch.Efx, shown); break;
+            case CmdMonitor: ToggleSwitch(QuickSwitch.Monitor, shown); break;
+            case CmdOnAir: ToggleSwitch(QuickSwitch.OnAir, shown); break;
+            case CmdMasterMute: ToggleSwitch(QuickSwitch.MasterMute, shown); break;
+            case CmdMono: ToggleSwitch(QuickSwitch.Mono, shown); break;
             case CmdModeLow: _modeManager.SetMode(WorkMode.LowResource); break;
             case CmdModeFast: _modeManager.SetMode(WorkMode.FastConnection); break;
             case CmdOpenPanel: OpenPanel(); break;
@@ -269,11 +269,12 @@ internal sealed class TrayApplication : IDisposable
     }
 
     /// <summary>快速开关:立即响应菜单,操作进异步队列,失败给通知。</summary>
-    private void ToggleSwitch(QuickSwitch sw)
+    private void ToggleSwitch(QuickSwitch sw, DeviceCoordinator.SwitchStateSnapshot shown)
     {
+        bool on = !shown.IsOn(sw); // The user wants the opposite of what the menu showed.
         _ = Task.Run(async () =>
         {
-            var r = await _coordinator.ToggleSwitchAsync(sw, ActionSource.ManualTray);
+            var r = await _coordinator.SetSwitchAsync(sw, on, ActionSource.ManualTray);
             _modeManager.NotifyUserActivity();
             if (!r.Success && r.ErrorCode != "busy")
             {
