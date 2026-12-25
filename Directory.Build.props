@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- One version for all projects. The release workflow sets OPENSONICMIX_VERSION from the tag; every other build
+       says that it is not a release. The SDK adds the commit to the product version. -->
+  <PropertyGroup>
+    <Version>0.0.0-local</Version>
+    <Version Condition="'$(OPENSONICMIX_VERSION)' != ''">$(OPENSONICMIX_VERSION)</Version>
+  </PropertyGroup>
+
+</Project>

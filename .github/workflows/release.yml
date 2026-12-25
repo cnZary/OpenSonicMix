@@ -24,6 +24,15 @@ jobs:
       # The scripts below read the tag name from the environment. An expression would put it into the script
       # itself, where a tag name can contain PowerShell commands.
 
+      # Directory.Build.props gives this version to everything built below.
+      - name: Take the version from the tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v([0-9]+(\.[0-9]+){0,3}(-[0-9A-Za-z.-]+)?)$') {
+            throw "The tag '$env:GITHUB_REF_NAME' is not a version such as v1.2.3."
+          }
+          "OPENSONICMIX_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+
       # ---- static (self-contained) build ----
       - name: Publish Tray (NativeAOT)
         run: dotnet publish SonicCube.Tray/SonicCube.Tray.csproj -c Release -r win-x64
@@ -34,12 +43,31 @@ jobs:
       - name: Build Panel satellite assemblies (zh-CN)
         run: dotnet build SonicCube.Panel/SonicCube.Panel.csproj -c Release --no-restore -p:SatelliteResourceLanguages=zh-CN -o artifacts/satellite
 
+      # Both bundles contain parts of .NET (the static one all of the runtime), so its license goes with ours.
+      - name: Collect the licenses
+        shell: pwsh
+        run: |
+          $out = "artifacts/licenses"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "LICENSE" "$out/LICENSE.txt"
+          $found = dotnet msbuild SonicCube.Panel/SonicCube.Panel.csproj -t:ResolveFrameworkReferences -p:SelfContained=true -getItem:ResolvedRuntimePack | ConvertFrom-Json
+          $runtime = ($found.Items.ResolvedRuntimePack | Where-Object FrameworkName -eq "Microsoft.NETCore.App").PackageDirectory
+          @(
+            "The programs contain parts of .NET (https://github.com/dotnet), under the license and with the notices below."
+            "Some of its Windows files have other terms: https://github.com/dotnet/core/blob/main/license-information-windows.md"
+            ""
+            Get-Content "$runtime/LICENSE.TXT"
+            ""
+            Get-Content "$runtime/THIRD-PARTY-NOTICES.TXT"
+          ) | Set-Content "$out/THIRD-PARTY-NOTICES.txt"
+
       - name: Package static bundle (Tray + Panel, no runtime needed)
         shell: pwsh
         run: |
           $ver = $env:GITHUB_REF_NAME
           $out = "artifacts/static"
           New-Item -ItemType Directory -Force "$out/zh-CN" | Out-Null
+          Copy-Item "artifacts/licenses/*" $out
           Copy-Item "SonicCube.Tray/bin/Release/net10.0-windows/win-x64/publish/SonicCube.Tray.exe" $out
           Copy-Item "SonicCube.Panel/bin/Release/net10.0-windows/win-x64/publish/SonicCube.Panel.exe" $out
           Copy-Item "artifacts/satellite/zh-CN/*" "$out/zh-CN/" -ErrorAction SilentlyContinue
@@ -58,6 +86,7 @@ jobs:
           $ver = $env:GITHUB_REF_NAME
           $out = "artifacts/net10"
           New-Item -ItemType Directory -Force "$out/zh-CN" | Out-Null
+          Copy-Item "artifacts/licenses/*" $out
           Copy-Item "SonicCube.Tray/bin/Release/net10.0-windows/win-x64/publish/SonicCube.Tray.exe" $out
           Copy-Item "SonicCube.Panel/bin/Release/net10.0-windows/win-x64/publish/SonicCube.Panel.exe" $out
           Copy-Item "artifacts/satellite/zh-CN/*" "$out/zh-CN/" -ErrorAction SilentlyContinue

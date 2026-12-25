@@ -72,7 +72,9 @@ Tray 支持两种工作模式，可在托盘菜单中动态切换:
 
 ## 下载与校验
 
-[Releases](https://github.com/cnZary/OpenSonicMix/releases) 提供两种压缩包:`static`(无需安装运行时)与 `net10`(体积小，需 .NET 10 Desktop Runtime)。
+[Releases](https://github.com/cnZary/OpenSonicMix/releases) 提供两种压缩包:`static`(无需安装运行时)与 `net10`(体积小，需 .NET 10 Desktop Runtime)。两种都附带本项目的许可证(`LICENSE.txt`)与所含 .NET 部分的许可证(`THIRD-PARTY-NOTICES.txt`)。
+
+**版本号**:v0.9.0 之后的发布版，程序文件属性中的版本号与发布标签一致；自行构建的程序显示 `0.0.0-local`。
 
 **Windows 的安全提示**:程序没有代码签名证书，首次运行时 Windows 可能显示"Windows 已保护你的电脑"或"未知发布者"。这说明 Windows 无法确认文件来自谁，并不表示发现了问题。请只从上面的页面下载，校验后再点"更多信息 → 仍要运行"。
 
