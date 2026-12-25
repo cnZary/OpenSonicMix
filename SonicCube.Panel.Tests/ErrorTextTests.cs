@@ -15,6 +15,8 @@ public sealed class ErrorTextTests
     [DataRow("timeout")]
     [DataRow("verify")]
     [DataRow("error")]
+    [DataRow("settings_save")]
+    [DataRow("autostart")]
     public void EveryErrorFromTheTray_HasATextInBothLanguages(string code)
     {
         var texts = new ResourceManager("SonicCube.Panel.Localization.Strings", typeof(Loc).Assembly);

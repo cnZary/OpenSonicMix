@@ -162,6 +162,9 @@ public static class Logger
     {
         if (_stream != null) return;
         _currentFile = Path.Combine(_dir, "tray.log");
+        // Left over from a higher limit; earlier versions also kept one file too many.
+        for (int i = _maxFiles; File.Exists(OldFile(i)); i++)
+            try { File.Delete(OldFile(i)); } catch { }
         var fi = new FileInfo(_currentFile);
         _currentSize = fi.Exists ? fi.Length : 0;
         if (_currentSize >= _maxFileSize) Roll();
@@ -174,14 +177,14 @@ public static class Logger
         _stream = null;
         _currentSize = 0;
         // 移位:tray.4.log ← tray.3.log ... tray.log → tray.1.log
+        // The limit includes tray.log itself. With a limit of one file, it simply starts again.
         for (int i = _maxFiles - 1; i >= 1; i--)
         {
-            var src = Path.Combine(_dir, $"tray.{i}.log");
-            var dst = Path.Combine(_dir, $"tray.{i + 1}.log");
-            try { if (File.Exists(src)) File.Move(src, dst, overwrite: true); } catch { }
+            var src = i == 1 ? _currentFile! : OldFile(i - 1);
+            try { if (File.Exists(src)) File.Move(src, OldFile(i), overwrite: true); } catch { }
         }
-        var first = Path.Combine(_dir, "tray.1.log");
-        try { if (File.Exists(_currentFile)) File.Move(_currentFile!, first, overwrite: true); } catch { }
         _stream = new FileStream(_currentFile!, FileMode.Create, FileAccess.Write, FileShare.Read);
     }
+
+    private static string OldFile(int number) => Path.Combine(_dir, $"tray.{number}.log");
 }

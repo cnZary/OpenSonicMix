@@ -10,6 +10,7 @@ namespace SonicCube.Panel.Localization;
 public static class Loc
 {
     private static readonly ResourceManager Rm = new("SonicCube.Panel.Localization.Strings", typeof(Loc).Assembly);
+    private static readonly CultureInfo ChineseTexts = CultureInfo.GetCultureInfo("zh-CN");
     internal static readonly CultureInfo SystemUiCulture = CultureInfo.CurrentUICulture;
 
     /// <summary>当前 UI 文化。</summary>
@@ -41,8 +42,14 @@ public static class Loc
         LanguageChanged?.Invoke();
     }
 
+    /// <summary>
+    /// Every kind of Chinese uses the zh-CN texts, as in the Tray. .NET would show English for
+    /// Traditional Chinese (zh-TW, zh-HK), because zh-CN is not among its fallbacks.
+    /// </summary>
+    private static CultureInfo TextCulture => Culture.TwoLetterISOLanguageName == "zh" ? ChineseTexts : Culture;
+
     public static string Get(string key)
-        => Rm.GetString(key, Culture) ?? key;
+        => Rm.GetString(key, TextCulture) ?? key;
 
     /// <summary>按当前文化格式化带占位符的资源串({0}…)。</summary>
     public static string Format(string key, params object[] args)

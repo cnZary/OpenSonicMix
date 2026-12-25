@@ -253,6 +253,7 @@ public sealed partial class SimulationTests
             AssertFaderReadoutConsistency(window);
             AssertInteractionRecovery();
             AssertAutoLanguageStaysSelected();
+            AssertEveryKindOfChineseShowsChineseTexts();
             AssertSettingsLoadBeforeEditing();
             AssertOpenSettingsFollowOutsideChanges();
             AssertMetersClearOnDisconnect();

@@ -243,26 +243,9 @@ public sealed class IpcServer
         }
         if (RequestBudget(msg) <= TimeSpan.Zero) { _ = ReplyAsync(conn, msg.RequestId, false, "timeout"); return; }
         var previousMode = _settings.Current.Mode;
-        bool saved = _settings.TryApplyUpdate(s =>
-        {
-            if (dto.Language != null) s.Language = dto.Language;
-            if (dto.StartWithWindows.HasValue) s.StartWithWindows = dto.StartWithWindows.Value;
-            if (dto.IdleDisconnectSeconds.HasValue) s.IdleDisconnectSeconds = dto.IdleDisconnectSeconds.Value;
-            if (dto.Enable48V.HasValue) s.Startup.Enable48V = dto.Enable48V.Value;
-            if (dto.EnableEFX.HasValue) s.Startup.EnableEFX = dto.EnableEFX.Value;
-            if (dto.ReapplyOnReconnect.HasValue) s.Startup.ReapplyOnReconnect = dto.ReapplyOnReconnect.Value;
-            if (dto.PhantomPowerConsent.HasValue) s.Startup.PhantomPowerConsent = dto.PhantomPowerConsent.Value;
-            if (dto.AlwaysOnTop.HasValue) s.Panel.AlwaysOnTop = dto.AlwaysOnTop.Value;
-            if (dto.WorkMode != null)
-                s.Mode = string.Equals(dto.WorkMode, "fastConnection", StringComparison.OrdinalIgnoreCase)
-                    ? WorkMode.FastConnection : WorkMode.LowResource;
-        }, out var error);
-        if (saved)
-        {
-            if (dto.StartWithWindows.HasValue) Startup.StartupManager.Apply(_settings.Current.StartWithWindows);
-            _modeManager.ApplyPersistedMode(previousMode);
-        }
-        _ = ReplyAsync(conn, msg.RequestId, saved, saved ? null : "settings_save", error);
+        string? errorCode = SettingsUpdate.Apply(_settings, dto, Startup.StartupManager.Apply, out var error);
+        if (errorCode is null) _modeManager.ApplyPersistedMode(previousMode);
+        _ = ReplyAsync(conn, msg.RequestId, errorCode is null, errorCode, error);
     }
 
     // ── 快照 / 广播 ─────────────────────────────────────────

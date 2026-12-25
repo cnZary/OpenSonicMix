@@ -89,5 +89,6 @@
   <data name="Err_disconnected" xml:space="preserve"><value>连接已断开，请重新连接后重试。</value></data>
   <data name="Err_not_ready" xml:space="preserve"><value>请等待设备状态同步完成。</value></data>
   <data name="Err_settings_save" xml:space="preserve"><value>无法将设置写入磁盘。</value></data>
+  <data name="Err_autostart" xml:space="preserve"><value>Windows 不允许更改“开机自动启动”，详细信息见日志。</value></data>
   <data name="SettingsNotLoaded" xml:space="preserve"><value>无法从托盘服务读取设置，请重试。</value></data>
 </root>

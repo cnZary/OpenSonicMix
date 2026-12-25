@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Pipes;
 using System.Reflection;
 using System.Windows;
@@ -39,6 +40,26 @@ public sealed partial class SimulationTests
                 CollectionAssert.AreEqual(new[] { other, "auto" }, saved, "Restoring the selection must not save again.");
             }
             finally { settings.Close(); }
+        }
+        finally { Loc.SetCulture(original); }
+    }
+
+    private static void AssertEveryKindOfChineseShowsChineseTexts()
+    {
+        var original = Loc.Culture;
+        try
+        {
+            foreach (var (windowsLanguage, title) in new[]
+            {
+                ("zh-CN", "设置"), ("zh-SG", "设置"), ("zh-TW", "设置"), ("zh-HK", "设置"), ("zh-Hant-TW", "设置"),
+                ("en-GB", "Settings"), ("ja-JP", "Settings"),
+            })
+            {
+                Loc.SetCulture(CultureInfo.GetCultureInfo(windowsLanguage));
+                var settings = new SettingsWindow(null, new SettingsDto { Language = "auto" });
+                try { Assert.AreEqual(title, settings.Title, windowsLanguage); }
+                finally { settings.Close(); }
+            }
         }
         finally { Loc.SetCulture(original); }
     }
