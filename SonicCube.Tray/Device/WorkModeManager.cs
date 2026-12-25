@@ -6,7 +6,7 @@ namespace SonicCube.Tray.Device;
 /// <summary>
 /// 工作模式管理器(见需求第五、六节)。
 /// 低占用模式:按需连接 + 60 秒空闲释放 + 启动自动动作,不监听重连、不自动重连
-/// (except while the Panel is open and has lost its connection)。
+/// (except while the Panel is open without a connection)。
 /// 快速连接模式:保持连接 + 断线自动恢复 + 可选的重连自动动作。
 /// 所有逻辑通过 DeviceCoordinator 串行化,不阻塞 Win32 消息循环。
 /// </summary>
@@ -18,7 +18,7 @@ public sealed class WorkModeManager
     private readonly object _sync = new();
     private CancellationTokenSource? _idleCts;
     private CancellationTokenSource? _lifecycleCts; // 重连扫描 / 启动动作等待
-    private CancellationTokenSource? _panelReconnectCts; // Low-resource mode: the open Panel lost its device.
+    private CancellationTokenSource? _panelReconnectCts; // Low-resource mode: the open Panel has no device.
     private long _lastHandledReconnectEpoch = -1;
     private bool _startupActionsDone;   // 本进程周期内初始启动动作只执行一次
     // Fast mode: startup actions are still owed because the device has not come online since launch.
@@ -276,7 +276,7 @@ public sealed class WorkModeManager
 
     /// <summary>
     /// Low-resource mode: without a connection the Panel's controls are disabled, so no command would ever open a
-    /// new one. Looks for the device until it is back. Automatic actions do not apply in this mode.
+    /// new one. Looks for the device until there is a connection. Automatic actions do not apply in this mode.
     /// </summary>
     private void StartPanelReconnect()
     {
@@ -472,6 +472,7 @@ public sealed class WorkModeManager
             // 不立即中断正在执行的命令;若无 Panel 且无命令则开始空闲倒计时。
             if (!_coordinator.PanelOpen)
                 ScheduleIdleDisconnect();
+            else StartPanelReconnect(); // The monitor loop may still have been looking for the device.
         }
     }
 
@@ -497,6 +498,8 @@ public sealed class WorkModeManager
         CancelIdle();
         // 确保连接以便 Panel 同步(作为独立 op,不在工作线程内嵌套入队)。
         _ = _coordinator.EnsureConnectedAsync(ActionSource.ManualPanel, TimeSpan.FromSeconds(10));
+        // The device may not be plugged in yet. In fast mode the monitor loop looks for it.
+        if (CurrentMode == WorkMode.LowResource) StartPanelReconnect();
     }
 
     /// <summary>Panel 关闭:低占用模式开始空闲倒计时。</summary>

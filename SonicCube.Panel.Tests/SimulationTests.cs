@@ -262,6 +262,8 @@ public sealed partial class SimulationTests
             AssertControlsStayPutUntilSlowTrayAnswers();
             AssertSwitchesKeepTheClickUntilAnswered();
             AssertWheelLeavesTheClosedAlgorithmListAlone();
+            AssertWindowOpensInsideTheScreen();
+            AssertWindowFitsSmallScreens();
         }
         finally { StopSimulationTimer(window); }
     }

@@ -556,6 +556,32 @@ public sealed class DeviceWriteTests
     }
 
     [TestMethod]
+    [DataRow(false, true)]
+    [DataRow(false, false)]
+    [DataRow(true, true)]
+    public async Task PanelOpenedBeforeTheDevice_LowResourceModeConnectsOncePluggedIn(bool switchedFromFastMode, bool panelStaysOpen)
+    {
+        using var rig = new Rig(switchedFromFastMode ? WorkMode.FastConnection : WorkMode.LowResource);
+        rig.Present = false;
+        // In low-resource mode the startup actions look for the device too, but they give up after five minutes.
+        // Not starting them here stands for a Tray that has been running for longer.
+        if (switchedFromFastMode) rig.Manager.Start();
+        rig.Manager.NotifyPanelOpened();
+        await rig.WaitForAsync(() => !rig.Coordinator.HasPendingWork, "the first attempt has failed");
+        Assert.IsFalse(rig.Coordinator.IsConnected);
+        if (switchedFromFastMode) rig.Manager.SetMode(WorkMode.LowResource);
+        if (!panelStaysOpen) rig.Manager.NotifyPanelClosed();
+        await Task.Delay(2500);
+        rig.Present = true;
+
+        if (panelStaysOpen) await rig.WaitForAsync(() => rig.Coordinator.IsConnected, "the device is found");
+        await Task.Delay(2500);
+        Assert.AreEqual(panelStaysOpen, rig.Coordinator.IsConnected);
+        Assert.AreEqual(panelStaysOpen ? 1 : 0, rig.Coordinator.ConnectEpoch);
+        Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V, "Looking for the device for the Panel never starts automatic actions.");
+    }
+
+    [TestMethod]
     public async Task UnansweredCommand_LetsTheNextOneOpenANewConnection()
     {
         using var rig = new Rig(WorkMode.LowResource);

@@ -593,6 +593,13 @@ public partial class MainWindow : Window
         if (BottomBar != null) UpdateStatus(_state.Connected);
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        // Already centered, but not visible yet. On a small or strongly scaled screen the title bar would be out of reach.
+        Startup.ScreenFit.Apply(this);
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         _closing = true; // 自己释放连接也会触发 TrayDisconnected,防止重入
