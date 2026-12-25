@@ -555,6 +555,30 @@ public sealed class DeviceWriteTests
         Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V, "This mode has no reconnect actions.");
     }
 
+    /// <summary>The user is told what to check, so "the port may be in use" must not appear when the device is unplugged.</summary>
+    [TestMethod]
+    [DataRow("unplugged", "not_found")]
+    [DataRow("in use", "open_failed")]
+    [DataRow("fails after opening", "error")]
+    public async Task FailedConnection_SaysWhatIsWrong(string problem, string expected)
+    {
+        using var device = new EmulatedDevice();
+        var coordinator = new DeviceCoordinator(() =>
+        {
+            if (problem != "fails after opening") throw new MidiException(problem) { DeviceMissing = problem == "unplugged" };
+            var session = device.OpenSession();
+            device.DropOut();
+            return session;
+        });
+        try
+        {
+            var result = await coordinator.SetSwitchAsync(QuickSwitch.Efx, true, ActionSource.ManualTray).WaitAsync(Limit);
+            Assert.IsFalse(result.Success);
+            Assert.AreEqual(expected, result.ErrorCode);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
     [TestMethod]
     [DataRow(false, true)]
     [DataRow(false, false)]

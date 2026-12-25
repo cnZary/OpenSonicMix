@@ -165,6 +165,35 @@ public sealed class MidiLifecycleTests
     }
 
     [TestMethod]
+    [DataRow(WinMM.MMSYSERR_BADDEVICEID, true)] // unplugged after Windows had listed it
+    [DataRow(WinMM.MMSYSERR_ALLOCATED, false)]
+    [DataRow(7, false)] // MMSYSERR_NOMEM: what the driver of this device reports while another program uses the port
+    public void Open_TellsAMissingDeviceFromABusyPort(int error, bool missing)
+    {
+        try { Open(new FakeWinMm { OpenError = error }).Dispose(); }
+        catch (MidiException ex)
+        {
+            Assert.AreEqual(error, ex.WinMMError);
+            Assert.AreEqual(missing, ex.DeviceMissing);
+            return;
+        }
+        Assert.Fail("Expected a driver failure");
+    }
+
+    [TestMethod]
+    public void OpenFirstMatching_ReportsAMissingDevice()
+    {
+        // A made-up name, so that a device connected to this computer is never opened.
+        try { MidiDevice.OpenFirstMatching("no such device " + Guid.NewGuid()).Dispose(); }
+        catch (MidiException ex)
+        {
+            Assert.IsTrue(ex.DeviceMissing);
+            return;
+        }
+        Assert.Fail("Expected a missing device");
+    }
+
+    [TestMethod]
     public async Task Close_ReopenWhileOldCleanupTimerPending_RetriesNewGeneration()
     {
         var api = new FakeWinMm { NotifyOnReset = false, UnprepareFailuresRemaining = 1 };
@@ -338,6 +367,7 @@ public sealed class MidiLifecycleTests
         public bool CompleteOnReset { get; init; } = true;
         public bool NotifyOnReset { get; init; } = true;
         public int SendError { get; init; }
+        public int OpenError { get; init; }
         /// <summary>The device dropped out: the handle stays open, but nothing sent through it arrives any more.</summary>
         public volatile bool Dead;
         public int UnprepareFailuresRemaining;
@@ -349,7 +379,7 @@ public sealed class MidiLifecycleTests
         public Task<IntPtr> NextOutputAsync() => Sent.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         private void CheckCallback() { if (_inCallback) Interlocked.Increment(ref CallsInsideCallback); }
         public int OpenInput(out IntPtr handle, uint index, WinMM.MidiInProc callback, IntPtr instance)
-        { CheckCallback(); handle = (IntPtr)1; _input = callback; _instance = instance; return 0; }
+        { CheckCallback(); handle = (IntPtr)1; _input = callback; _instance = instance; return OpenError; }
         public int OpenOutput(out IntPtr handle, uint index, WinMM.MidiOutProc callback, IntPtr instance)
         { CheckCallback(); handle = (IntPtr)2; _output = callback; return 0; }
         public int PrepareInput(IntPtr handle, IntPtr header, uint size)

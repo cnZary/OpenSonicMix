@@ -13,6 +13,7 @@ public static class TrayStrings
         WorkMode, ModeLowResource, ModeFastConnection,
         OpenPanel, Exit,
         ErrOpenFailed, ErrOpenFailedHint, ErrToggleFailed, ErrTimeout, ErrNotConnected,
+        ErrNotFound, ErrVerify, ErrDevice, ErrOpenPanel, ErrPanelMissing, ErrPanelStart,
         StartupActionsDone, ReconnectActionsDone,
         SettingsReset, SettingsResetHint,
     }
@@ -36,6 +37,12 @@ public static class TrayStrings
         [Key.ErrToggleFailed] = ("开关切换失败", "Switch toggle failed"),
         [Key.ErrTimeout] = ("设备响应超时", "Device response timeout"),
         [Key.ErrNotConnected] = ("设备未连接", "Device not connected"),
+        [Key.ErrNotFound] = ("未找到 Sonic Cube II，请检查 USB 连接后重试", "Sonic Cube II was not found. Check the USB connection and try again."),
+        [Key.ErrVerify] = ("设备未确认本次更改", "The device did not confirm the change."),
+        [Key.ErrDevice] = (@"与设备通信时出错，详细信息见 %AppData%\SonicCubePanel\logs 中的日志", @"Communication with the device failed. The log in %AppData%\SonicCubePanel\logs has the details."),
+        [Key.ErrOpenPanel] = ("无法打开完整面板", "Cannot open the full panel"),
+        [Key.ErrPanelMissing] = ("未找到 SonicCube.Panel.exe，请将它与 SonicCube.Tray.exe 放在同一文件夹中", "SonicCube.Panel.exe was not found. It must be in the same folder as SonicCube.Tray.exe."),
+        [Key.ErrPanelStart] = (@"SonicCube.Panel.exe 启动失败，详细信息见 %AppData%\SonicCubePanel\logs 中的日志", @"SonicCube.Panel.exe could not be started. The log in %AppData%\SonicCubePanel\logs has the details."),
         [Key.StartupActionsDone] = ("启动自动动作已执行", "Startup actions applied"),
         [Key.ReconnectActionsDone] = ("重连自动动作已执行", "Reconnect actions applied"),
         [Key.SettingsReset] = ("设置已恢复为默认值", "Settings were reset to defaults"),
@@ -69,9 +76,21 @@ public static class TrayStrings
         return "en";
     }
 
-    public static string Get(Key key)
+    public static string Get(Key key) => Get(key, Language);
+
+    internal static string Get(Key key, string language)
     {
         var (zh, en) = Table[key];
-        return Language == "zh" ? zh : en;
+        return language == "zh" ? zh : en;
     }
+
+    /// <summary>Explains why a command failed. The detail text that comes with the code is not translated and belongs in the log.</summary>
+    public static Key ErrorMessage(string? errorCode) => errorCode switch
+    {
+        "not_found" => Key.ErrNotFound,
+        "open_failed" => Key.ErrOpenFailedHint,
+        "timeout" => Key.ErrTimeout,
+        "verify" => Key.ErrVerify,
+        _ => Key.ErrDevice,
+    };
 }

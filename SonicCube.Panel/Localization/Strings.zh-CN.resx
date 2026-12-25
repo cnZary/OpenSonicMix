@@ -76,6 +76,7 @@
   <data name="Cancel" xml:space="preserve"><value>取消</value></data>
   <data name="Error" xml:space="preserve"><value>错误</value></data>
   <data name="Err_open_failed" xml:space="preserve"><value>无法打开 MIDI 设备。端口可能被其它程序(如 Sonic Mix)占用。</value></data>
+  <data name="Err_not_found" xml:space="preserve"><value>未找到 Sonic Cube II，请检查 USB 连接后重试。</value></data>
   <data name="Err_timeout" xml:space="preserve"><value>设备响应超时。</value></data>
   <data name="Err_verify" xml:space="preserve"><value>设备未确认本次更改。</value></data>
   <data name="Err_busy" xml:space="preserve"><value>该开关正忙。</value></data>

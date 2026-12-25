@@ -228,6 +228,7 @@ public sealed class DeviceCoordinator
     {
         if (IsConnected && _session != null) return CommandResult.Ok();
         SetState(ConnectionState.Connecting);
+        bool opened = false;
         try
         {
             // 释放旧会话
@@ -235,6 +236,7 @@ public sealed class DeviceCoordinator
             Logging.Logger.Info("Device", "枚举并打开 MIDI 端口...");
 
             var session = await Task.Run(_openSession, ct).ConfigureAwait(false);
+            opened = true;
             session.MetersReceived += OnMeters;
             session.MessageReceived += OnDeviceMessage;
             session.RawFrame += OnRawFrame;
@@ -254,7 +256,8 @@ public sealed class DeviceCoordinator
             Logging.Logger.Warn("Device", $"连接失败: {ex.Message}");
             DisposeSession();
             SetState(ConnectionState.Disconnected);
-            return CommandResult.Fail("open_failed", ex.Message);
+            // The user is told that "open_failed" may come from another program using the port, so it must fit.
+            return CommandResult.Fail(ex.DeviceMissing ? "not_found" : opened ? "error" : "open_failed", ex.Message);
         }
         catch (OperationCanceledException)
         {

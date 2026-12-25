@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using SonicCube.Tray.Localization;
 
 namespace SonicCube.Protocol.Tests;
@@ -40,5 +41,28 @@ public sealed class TrayStringsTests
     {
         Assert.AreEqual("zh", TrayStrings.Resolve("zh-CN"));
         Assert.AreEqual("en", TrayStrings.Resolve("en-US"));
+    }
+
+    [TestMethod]
+    [DataRow("not_found", TrayStrings.Key.ErrNotFound)]
+    [DataRow("open_failed", TrayStrings.Key.ErrOpenFailedHint)]
+    [DataRow("timeout", TrayStrings.Key.ErrTimeout)]
+    [DataRow("verify", TrayStrings.Key.ErrVerify)]
+    [DataRow("error", TrayStrings.Key.ErrDevice)]
+    [DataRow("unknown", TrayStrings.Key.ErrDevice)]
+    [DataRow(null, TrayStrings.Key.ErrDevice)]
+    public void EveryErrorCode_HasATranslatedExplanation(string? errorCode, TrayStrings.Key expected) =>
+        Assert.AreEqual(expected, TrayStrings.ErrorMessage(errorCode));
+
+    [TestMethod]
+    public void EveryText_IsTranslatedAndFitsIntoANotification()
+    {
+        foreach (var key in Enum.GetValues<TrayStrings.Key>())
+        {
+            string english = TrayStrings.Get(key, "en"), chinese = TrayStrings.Get(key, "zh");
+            Assert.IsFalse(Regex.IsMatch(english, @"\p{IsCJKUnifiedIdeographs}|[\uFF00-\uFFEF]"), $"{key}: {english}");
+            foreach (string text in new[] { english, chinese })
+                Assert.IsTrue(text.Length is > 0 and <= 255, $"{key}: {text}"); // Windows cuts off longer ones.
+        }
     }
 }

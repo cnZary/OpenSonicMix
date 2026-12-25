@@ -79,40 +79,40 @@ public sealed class MidiDevice : IDisposable
         _ = Task.Run(ProcessEventsAsync);
     }
     /// <summary>枚举所有名字包含 "Sonic Cube II" 的输入端口索引。</summary>
-    public static List<(uint Index, string Name)> EnumerateInputs()
+    public static List<(uint Index, string Name)> EnumerateInputs(string name = DeviceNameSubstring)
     {
         var list = new List<(uint, string)>();
         uint n = WinMM.midiInGetNumDevs();
         for (uint i = 0; i < n; i++)
         {
             if (WinMM.midiInGetDevCaps((UIntPtr)i, out var caps, (uint)Marshal.SizeOf<WinMM.MIDIINCAPSW>()) == WinMM.MMSYSERR_NOERROR
-                && caps.Name.Contains(DeviceNameSubstring, StringComparison.OrdinalIgnoreCase))
+                && caps.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
                 list.Add((i, caps.Name));
         }
         return list;
     }
 
     /// <summary>枚举所有名字包含 "Sonic Cube II" 的输出端口索引。</summary>
-    public static List<(uint Index, string Name)> EnumerateOutputs()
+    public static List<(uint Index, string Name)> EnumerateOutputs(string name = DeviceNameSubstring)
     {
         var list = new List<(uint, string)>();
         uint n = WinMM.midiOutGetNumDevs();
         for (uint i = 0; i < n; i++)
         {
             if (WinMM.midiOutGetDevCaps((UIntPtr)i, out var caps, (uint)Marshal.SizeOf<WinMM.MIDIOUTCAPSW>()) == WinMM.MMSYSERR_NOERROR
-                && caps.Name.Contains(DeviceNameSubstring, StringComparison.OrdinalIgnoreCase))
+                && caps.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
                 list.Add((i, caps.Name));
         }
         return list;
     }
 
     /// <summary>找到第一对匹配的输入/输出端口并打开。失败抛出 <see cref="MidiException"/>。</summary>
-    public static MidiDevice OpenFirstMatching()
+    public static MidiDevice OpenFirstMatching(string name = DeviceNameSubstring)
     {
-        var ins = EnumerateInputs();
-        var outs = EnumerateOutputs();
+        var ins = EnumerateInputs(name);
+        var outs = EnumerateOutputs(name);
         if (ins.Count == 0 || outs.Count == 0)
-            throw new MidiException($"未找到名字包含 \"{DeviceNameSubstring}\" 的 MIDI 输入/输出端口");
+            throw new MidiException($"未找到名字包含 \"{name}\" 的 MIDI 输入/输出端口") { DeviceMissing = true };
         var dev = new MidiDevice();
         try
         {
@@ -350,12 +350,14 @@ public sealed class MidiDevice : IDisposable
 
     private static void Check(int error, string operation)
     {
-        if (error != WinMM.MMSYSERR_NOERROR) throw new MidiException($"{operation} 失败: {error}", error);
+        if (error != WinMM.MMSYSERR_NOERROR) throw new MidiException($"{operation} 失败: {error}", error) { DeviceMissing = error == WinMM.MMSYSERR_BADDEVICEID };
     }
 }
 
 public sealed class MidiException : Exception
 {
     public int WinMMError { get; }
+    /// <summary>Windows does not list the device, for example because it is unplugged. Then its port cannot be in use either.</summary>
+    public bool DeviceMissing { get; init; }
     public MidiException(string message, int winMMError = 0) : base(message) => WinMMError = winMMError;
 }

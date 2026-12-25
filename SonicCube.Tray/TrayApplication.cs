@@ -276,17 +276,10 @@ internal sealed class TrayApplication : IDisposable
         {
             var r = await _coordinator.SetSwitchAsync(sw, on, ActionSource.ManualTray);
             _modeManager.NotifyUserActivity();
-            if (!r.Success && r.ErrorCode != "busy")
-            {
-                string title = Localization.TrayStrings.Get(Localization.TrayStrings.Key.ErrToggleFailed);
-                string body = r.ErrorCode switch
-                {
-                    "open_failed" => Localization.TrayStrings.Get(Localization.TrayStrings.Key.ErrOpenFailedHint),
-                    "timeout" => Localization.TrayStrings.Get(Localization.TrayStrings.Key.ErrTimeout),
-                    _ => r.ErrorDetail ?? r.ErrorCode ?? "",
-                };
-                ShowBalloon(title, body);
-            }
+            if (r.Success) return;
+            Logging.Logger.Warn("Tray", $"{sw} 切换失败: {r.ErrorCode} {r.ErrorDetail}");
+            if (r.ErrorCode is not ("busy" or "shutdown"))
+                ShowBalloon(S(Localization.TrayStrings.Key.ErrToggleFailed), S(Localization.TrayStrings.ErrorMessage(r.ErrorCode)));
         });
     }
 
@@ -309,24 +302,8 @@ internal sealed class TrayApplication : IDisposable
 
     private void OpenPanel()
     {
-        try
-        {
-            var exeDir = AppContext.BaseDirectory;
-            var panelPath = Path.Combine(exeDir, "SonicCube.Panel.exe");
-            if (!File.Exists(panelPath))
-            {
-                Logging.Logger.Warn("Tray", $"未找到 Panel: {panelPath}");
-                return;
-            }
-            // 若已有 Panel 实例,激活它(由 Panel 端 Mutex/IPC 处理);否则启动。
-            var psi = new System.Diagnostics.ProcessStartInfo(panelPath) { UseShellExecute = true };
-            System.Diagnostics.Process.Start(psi);
-            Logging.Logger.Info("Tray", "已请求打开完整面板");
-        }
-        catch (Exception ex)
-        {
-            Logging.Logger.Error("Tray", $"启动 Panel 失败: {ex.Message}");
-        }
+        if (PanelLauncher.Start(AppContext.BaseDirectory) is { } problem)
+            ShowBalloon(S(Localization.TrayStrings.Key.ErrOpenPanel), S(problem));
     }
 
     private void HandlePowerBroadcast(IntPtr wParam)
