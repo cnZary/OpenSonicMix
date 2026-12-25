@@ -16,6 +16,7 @@ public sealed class WorkModeManager
     private readonly SettingsStore _settings;
 
     private readonly object _sync = new();
+    private readonly object _modeSync = new(); // Held while the work mode changes. Taken before _sync.
     private CancellationTokenSource? _idleCts;
     private CancellationTokenSource? _lifecycleCts; // 重连扫描 / 启动动作等待
     private CancellationTokenSource? _panelReconnectCts; // Low-resource mode: the open Panel has no device.
@@ -33,12 +34,15 @@ public sealed class WorkModeManager
     // Pauses before repeating automatic actions that the device did not accept.
     private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
 
-    public WorkMode CurrentMode => _settings.Current.Mode;
+    /// <summary>The mode in effect. A new one is saved first and then takes effect in one step, see <see cref="ApplyPersistedMode"/>.</summary>
+    public WorkMode CurrentMode => _mode;
+    private volatile WorkMode _mode;
 
     public WorkModeManager(DeviceCoordinator coordinator, SettingsStore settings)
     {
         _coordinator = coordinator;
         _settings = settings;
+        _mode = settings.Current.Mode;
         _coordinator.Connected += OnConnected;
         _coordinator.Disconnected += OnDisconnected;
         _coordinator.ConnectionLost += OnConnectionLost;
@@ -48,20 +52,24 @@ public sealed class WorkModeManager
     /// <summary>启动(Windows 登录或手动):读取配置,决定是否执行启动自动动作。</summary>
     public void Start()
     {
-        var s = _settings.Current;
-        bool hasStartupAction = s.Startup.Enable48V || s.Startup.EnableEFX;
+        lock (_modeSync) // The Panel can already be connected.
+        {
+            var s = _settings.Current;
+            _mode = s.Mode;
+            bool hasStartupAction = s.Startup.Enable48V || s.Startup.EnableEFX;
 
-        if (CurrentMode == WorkMode.FastConnection)
-        {
-            // 快速连接模式:持续保持连接;启动动作在首次建连后执行。
-            _reconnectPendingInitial = true;
-            StartFastConnectionDiscovery();
-        }
-        else
-        {
-            // 低占用模式:仅在有启动动作时按需连接执行。
-            if (hasStartupAction)
-                RunStartupActionsWithRetry();
+            if (_mode == WorkMode.FastConnection)
+            {
+                // 快速连接模式:持续保持连接;启动动作在首次建连后执行。
+                _reconnectPendingInitial = true;
+                StartFastConnectionDiscovery();
+            }
+            else
+            {
+                // 低占用模式:仅在有启动动作时按需连接执行。
+                if (hasStartupAction)
+                    RunStartupActionsWithRetry();
+            }
         }
     }
 
@@ -70,9 +78,7 @@ public sealed class WorkModeManager
     /// <summary>低占用模式:带 5 分钟窗口与 2 秒重试的启动自动动作。</summary>
     private void RunStartupActionsWithRetry()
     {
-        CancelLifecycle();
-        _lifecycleCts = new CancellationTokenSource();
-        var ct = _lifecycleCts.Token;
+        var ct = RestartLifecycle();
         Task.Run(async () =>
         {
             var deadline = DateTime.UtcNow + TimeSpan.FromMinutes(5);
@@ -175,9 +181,7 @@ public sealed class WorkModeManager
 
     private void StartFastConnectionDiscovery()
     {
-        CancelLifecycle();
-        _lifecycleCts = new CancellationTokenSource();
-        var ct = _lifecycleCts.Token;
+        var ct = RestartLifecycle();
         Task.Run(async () =>
         {
             // 初始:尝试连接;成功则执行启动动作(计入启动窗口)。
@@ -435,6 +439,17 @@ public sealed class WorkModeManager
         }
     }
 
+    /// <summary>Ends what the last start or mode change began, and returns the token for what follows.</summary>
+    private CancellationToken RestartLifecycle()
+    {
+        lock (_sync)
+        {
+            CancelLifecycle();
+            _lifecycleCts = new CancellationTokenSource();
+            return _lifecycleCts.Token;
+        }
+    }
+
     private void CancelLifecycle()
     {
         lock (_sync)
@@ -450,46 +465,50 @@ public sealed class WorkModeManager
     /// <summary>动态切换工作模式(见 5.5),不丢命令,不触发自动动作。配置保存失败时返回 false,模式不变。</summary>
     public bool TrySetMode(WorkMode mode, out string? error)
     {
-        var old = CurrentMode;
         error = null;
-        if (old == mode) return true;
-        if (!_settings.TryApplyUpdate(s => s.Mode = mode, out error)) return false;
-        ApplyPersistedMode(old);
+        if (_settings.Current.Mode != mode && !_settings.TryApplyUpdate(s => s.Mode = mode, out error)) return false;
+        ApplyPersistedMode();
         return true;
     }
 
-    /// <summary>完整设置事务保存成功后调用，只更新运行时，不重复保存。</summary>
-    public void ApplyPersistedMode(WorkMode old)
+    /// <summary>
+    /// 完整设置事务保存成功后调用，只更新运行时，不重复保存。
+    /// The tray menu and the Panel can change the mode at the same moment. Whoever comes last here finds the mode that
+    /// was saved last, so it is also the one that stays in effect.
+    /// </summary>
+    public void ApplyPersistedMode()
     {
-        var mode = CurrentMode;
-        if (old == mode) return;
-        Logging.Logger.Info("Mode", $"工作模式切换: {old} → {mode}");
-        // Switching modes must never trigger automatic actions, including startup actions still owed.
-        _reconnectPendingInitial = false;
-        Volatile.Write(ref _lostEpoch, -1);
-        CancelPanelReconnect();
+        lock (_modeSync)
+        {
+            var (old, mode) = (_mode, _settings.Current.Mode);
+            if (old == mode) return;
+            _mode = mode;
+            Logging.Logger.Info("Mode", $"工作模式切换: {old} → {mode}");
+            // Switching modes must never trigger automatic actions, including startup actions still owed.
+            _reconnectPendingInitial = false;
+            Volatile.Write(ref _lostEpoch, -1);
+            CancelPanelReconnect();
 
-        if (mode == WorkMode.FastConnection)
-        {
-            CancelIdle();
-            // 不执行自动动作;仅建立/保持连接并启用断线恢复。
-            RestartFastMonitor();
-        }
-        else // → 低占用
-        {
-            CancelLifecycle();
-            // 不立即中断正在执行的命令;若无 Panel 且无命令则开始空闲倒计时。
-            if (!_coordinator.PanelOpen)
-                ScheduleIdleDisconnect();
-            else StartPanelReconnect(); // The monitor loop may still have been looking for the device.
+            if (mode == WorkMode.FastConnection)
+            {
+                CancelIdle();
+                // 不执行自动动作;仅建立/保持连接并启用断线恢复。
+                RestartFastMonitor();
+            }
+            else // → 低占用
+            {
+                CancelLifecycle();
+                // 不立即中断正在执行的命令;若无 Panel 且无命令则开始空闲倒计时。
+                if (!_coordinator.PanelOpen)
+                    ScheduleIdleDisconnect();
+                else StartPanelReconnect(); // The monitor loop may still have been looking for the device.
+            }
         }
     }
 
     private void RestartFastMonitor()
     {
-        CancelLifecycle();
-        _lifecycleCts = new CancellationTokenSource();
-        var ct = _lifecycleCts.Token;
+        var ct = RestartLifecycle();
         Task.Run(async () =>
         {
             await _coordinator.EnsureConnectedAsync(ActionSource.ManualTray, TimeSpan.FromSeconds(10));

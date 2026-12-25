@@ -497,10 +497,13 @@ public sealed class DeviceWriteTests
         public readonly SettingsStore Settings;
         public readonly WorkModeManager Manager;
         public bool Present { set => _present = value; }
+        /// <summary>How often the list of ports has been looked at.</summary>
+        public int PortChecks;
 
         public Rig(WorkMode mode)
         {
-            Coordinator = new DeviceCoordinator(() => _present ? Device.OpenSession() : throw new MidiException("not present"), () => _present);
+            Coordinator = new DeviceCoordinator(() => _present ? Device.OpenSession() : throw new MidiException("not present"),
+                () => { Interlocked.Increment(ref PortChecks); return _present; });
             Settings = new SettingsStore(Path.Combine(_directory, "settings.json"));
             Settings.ApplyUpdate(s =>
             {
@@ -567,6 +570,44 @@ public sealed class DeviceWriteTests
         await rig.StartAsync();
         Assert.IsTrue(rig.Coordinator.IsConnected);
         await rig.WaitForAsync(() => !rig.Coordinator.IsConnected, "the port is released after the shortest idle time");
+    }
+
+    /// <summary>The tray menu and the Panel change the mode on different threads.</summary>
+    [TestMethod]
+    [DataRow(WorkMode.FastConnection)]
+    [DataRow(WorkMode.LowResource)]
+    public async Task WorkMode_ChangedFromSeveralThreads_LeavesExactlyWhatTheLastModeNeeds(WorkMode last)
+    {
+        using var rig = new Rig(WorkMode.FastConnection);
+        await rig.StartAsync();
+        var lifecycle = typeof(WorkModeManager).GetField("_lifecycleCts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        const int threads = 4;
+        using var together = new Barrier(threads, _ =>
+        {
+            // Both have to fit the mode that was saved last, whoever that was.
+            Assert.AreEqual(rig.Settings.Current.Mode, rig.Manager.CurrentMode);
+            Assert.AreEqual(rig.Manager.CurrentMode == WorkMode.FastConnection, lifecycle.GetValue(rig.Manager) is not null, "The monitor loop runs in fast mode only.");
+        });
+        await Task.WhenAll(Enumerable.Range(0, threads).Select(thread => Task.Run(() =>
+        {
+            for (int i = 0; i < 3000; i++)
+            {
+                Assert.IsTrue(together.SignalAndWait(Limit));
+                // Like TrySetMode, but without writing the file, which would keep the changes too far apart to meet.
+                rig.Settings.Current.Mode = (i + thread) % 2 == 0 ? WorkMode.LowResource : WorkMode.FastConnection;
+                rig.Manager.ApplyPersistedMode();
+            }
+        }))).WaitAsync(3 * Limit);
+        Assert.IsTrue(rig.Manager.TrySetMode(last, out _));
+        Assert.AreEqual(last, rig.Manager.CurrentMode);
+        await rig.WaitForAsync(() => !rig.Coordinator.HasPendingWork, "the connection attempts of all changes");
+
+        // In fast mode, one loop looks at the ports every 2 seconds. In low-resource mode, nothing does.
+        int before = Volatile.Read(ref rig.PortChecks);
+        await Task.Delay(5000);
+        int checks = Volatile.Read(ref rig.PortChecks) - before;
+        if (last == WorkMode.FastConnection) Assert.IsTrue(checks is >= 1 and <= 3, $"{checks} checks");
+        else Assert.AreEqual(0, checks);
     }
 
     [TestMethod]
@@ -858,6 +899,55 @@ public sealed class DeviceWriteTests
         finally { coordinator.Shutdown(); }
     }
 
+    /// <summary>The Panel sends a new effect type together with the default value of each of its knobs, without waiting in between.</summary>
+    [TestMethod]
+    [DataRow("accepted", null)]
+    [DataRow("accepted with an odd answer", null)]
+    [DataRow("not answered", "timeout")]
+    [DataRow("answered with the old type", "verify")]
+    [DataRow("never sent", "timeout")]
+    public async Task NewEffectType_SetsItsKnobsOnlyIfTheDeviceAcceptsIt(string how, string? expected)
+    {
+        const int module = FxCatalog.ModuleComp, oldType = 0, newType = 1;
+        bool accepted = expected is null;
+        using var device = new EmulatedDevice
+        {
+            RefusesEffectTypes = !accepted,
+            EffectTypeAnswer = type => how switch { "accepted" => type, "not answered" => null, _ => oldType },
+        };
+        var parameters = FxCatalog.FindAlgorithm(module, newType)!.Params;
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        Task<CommandResult> Set(int target, int index, float value) => coordinator.SetFxParameterAsync(target, index, value, ActionSource.ManualPanel);
+        try
+        {
+            foreach (var r in await Task.WhenAll(parameters.Select(p => Set(module, p.AlgId, p.Default + p.Step))).WaitAsync(Limit))
+                Assert.IsTrue(r.Success, r.ErrorDetail);
+
+            bool sent = how != "never sent";
+            if (!sent) coordinator.Enqueue(ct => Task.Delay(500, ct));
+            var change = coordinator.SetParameterAsync(CommandAddress.WithLocation(CommandAddress.FxAlgorithm, module), newType,
+                ActionSource.ManualPanel, sent ? null : TimeSpan.FromMilliseconds(100));
+            var knobs = parameters.Select(p => Set(module, p.AlgId, p.Default)).ToArray();
+            // These wait together with the knobs but have nothing to do with the new type.
+            var others = new[] { Set(FxCatalog.ModuleRvb, 0, 30f), coordinator.SetParameterFloatAsync(CommandAddress.Send, 0.5f, ActionSource.ManualPanel) };
+
+            Assert.AreEqual(expected, (await change.WaitAsync(Limit)).ErrorCode);
+            foreach (var r in await Task.WhenAll(knobs).WaitAsync(Limit)) Assert.AreEqual(expected, r.ErrorCode);
+            foreach (var p in parameters)
+                Assert.AreEqual(accepted ? p.Default : p.Default + p.Step, device.FxParameter(module, p.AlgId), p.Name);
+            Assert.AreEqual(accepted ? newType : oldType, coordinator.GetStateSnapshot().FxAlg[module], "The Panel is told which type is in use.");
+
+            foreach (var r in await Task.WhenAll(others).WaitAsync(Limit)) Assert.IsTrue(r.Success, r.ErrorDetail);
+            Assert.AreEqual(30f, device.FxParameter(FxCatalog.ModuleRvb, 0));
+            Assert.AreEqual(0.5f, device.Send0);
+
+            // From now on the knobs belong to the type in use.
+            Assert.IsTrue((await Set(module, parameters[0].AlgId, 12f).WaitAsync(Limit)).Success);
+            Assert.AreEqual(12f, device.FxParameter(module, parameters[0].AlgId));
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
     /// <summary>Choosing an effect type sets each of its knobs.</summary>
     [TestMethod]
     [DataRow("nothing lost")]
@@ -1060,6 +1150,11 @@ public sealed class DeviceWriteTests
         /// <summary>The real device does not answer a write that changes nothing.</summary>
         public bool ConfirmsOnlyChanges;
 
+        /// <summary>Whether the device keeps its effect types when it is told to use others.</summary>
+        public bool RefusesEffectTypes;
+        /// <summary>Which type the device gives as its answer to a new one, or null if it does not answer.</summary>
+        public Func<int, int?> EffectTypeAnswer = type => type;
+
         /// <summary>Whether the write of the effect parameter with this number is lost.</summary>
         public Func<int, bool>? LosesParameter;
 
@@ -1183,6 +1278,9 @@ public sealed class DeviceWriteTests
                     if (applied && ResetDelay == 0) LoadDefaults();
                     else if (applied) _ = Task.Delay(ResetDelay).ContinueWith(_ => LoadDefaults());
                     break;
+                case var _ when CommandAddress.TypeOf(address) == CommandAddress.FxAlgorithm:
+                    if (applied && !RefusesEffectTypes) data.CopyTo(_preset, AlgorithmOffset + CommandAddress.LocationOf(address) * 4);
+                    return EffectTypeAnswer(Payload.ReadInt32(data)) is { } type ? Payload.Int32(type) : null;
                 case CommandAddress.FxParameter:
                     if (applied && LosesParameter?.Invoke(Payload.ReadInt32(data.AsSpan(4))) != true)
                         data.AsSpan(8, 4).CopyTo(_preset.AsSpan(FxOffset

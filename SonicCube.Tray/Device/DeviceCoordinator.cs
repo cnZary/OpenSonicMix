@@ -35,7 +35,15 @@ public sealed class DeviceCoordinator
         public static FloatTarget Fx(int module, int parameter) => new(CommandAddress.FxParameter, module, parameter);
     }
 
-    private readonly record struct FloatWrite(float Value, ActionSource Source, long RequestedAt);
+    /// <param name="TypeChange">The change of the effect type that this value was given for, if it had not been answered yet.</param>
+    private readonly record struct FloatWrite(float Value, ActionSource Source, long RequestedAt, Task<CommandResult>? TypeChange)
+    {
+        /// <summary>The result if the device did not accept that type. The value must not go to the old one, which uses the same addresses.</summary>
+        public CommandResult? Refusal => TypeChange is { IsCompleted: true } change && !change.Result.Success ? change.Result : null;
+    }
+
+    // The last change of the effect type of each module.
+    private readonly Task<CommandResult>?[] _typeChanges = new Task<CommandResult>?[PresetState.ModuleCount];
 
     private DeviceSession? _session;
     private ConnectionState _state = ConnectionState.Disconnected;
@@ -656,6 +664,15 @@ public sealed class DeviceCoordinator
     /// <summary>Carries out the float writes that have been waiting in a row. Called by the command queue.</summary>
     private async Task<CommandResult[]> WriteLatestAsync(IReadOnlyList<KeyValuePair<FloatTarget, FloatWrite>> writes, CancellationToken ct)
     {
+        // Commands are carried out in order, so by now it is known whether the device has accepted the effect types.
+        var accepted = writes.Where(w => w.Value.Refusal is null).ToArray();
+        var results = accepted.Length == 0 ? [] : await WriteAcceptedAsync(accepted, ct).ConfigureAwait(false);
+        int next = 0;
+        return writes.Select(w => w.Value.Refusal ?? results[next++]).ToArray();
+    }
+
+    private async Task<CommandResult[]> WriteAcceptedAsync(KeyValuePair<FloatTarget, FloatWrite>[] writes, CancellationToken ct)
+    {
         CommandResult[]? results = null;
         var values = writes.Select(w => (w.Key, w.Value.Value)).ToArray();
         var overall = await RunOnDeviceAsync(writes[^1].Value.Source, writes.Max(w => w.Value.RequestedAt), async _ =>
@@ -663,7 +680,7 @@ public sealed class DeviceCoordinator
             results = await WriteFloatsAsync(values, _commands.HasNewer, ct).ConfigureAwait(false);
             return results.FirstOrDefault(r => !r.Success, CommandResult.Ok());
         }, ct).ConfigureAwait(false);
-        if (results is null) Array.Fill(results = new CommandResult[writes.Count], overall);
+        if (results is null) Array.Fill(results = new CommandResult[writes.Length], overall);
         return results;
     }
 
@@ -708,8 +725,10 @@ public sealed class DeviceCoordinator
         };
     }
 
-    public Task<CommandResult> SetParameterAsync(uint fullAddress, int value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueOnDeviceAsync(source, async (_, ct) =>
+    public Task<CommandResult> SetParameterAsync(uint fullAddress, int value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        bool isEffectType = CommandAddress.TypeOf(fullAddress) == CommandAddress.FxAlgorithm && CommandAddress.LocationOf(fullAddress) < PresetState.ModuleCount;
+        var command = EnqueueOnDeviceAsync(source, async (_, ct) =>
         {
             // An automatic action must not undo what the user has chosen since the device came online.
             // Checked here, on the command queue, so that a click queued before it always counts.
@@ -721,8 +740,30 @@ public sealed class DeviceCoordinator
                 return await WriteFxModuleEnableAsync(CommandAddress.LocationOf(fullAddress), value, ct).ConfigureAwait(false);
             if (fullAddress == CommandAddress.CommandReset)
                 return await ResetPresetAsync(ct).ConfigureAwait(false);
+            if (isEffectType)
+                return await WriteEffectTypeAsync(fullAddress, value, ct).ConfigureAwait(false);
             return await WriteIntVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);
         }, timeout, cancellationToken);
+        if (isEffectType) _typeChanges[CommandAddress.LocationOf(fullAddress)] = command;
+        return command;
+    }
+
+    /// <summary>
+    /// Changes the effect type of a module. How a device answers if it does not accept one is not known, so an answer
+    /// with another type only counts once the device has been asked which one it uses.
+    /// </summary>
+    private async Task<CommandResult> WriteEffectTypeAsync(uint fullAddress, int value, CancellationToken ct)
+    {
+        var result = await WriteIntVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);
+        if (!result.Success || ReadCurrentInt(fullAddress) == value) return result;
+        try { await _session!.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return CommandResult.Fail("timeout", "读回验证超时");
+        }
+        int current = ReadCurrentInt(fullAddress);
+        return current == value ? result : CommandResult.Fail("verify", $"设备未接受效果类型 0x{value:X8},仍为 0x{current:X8}");
+    }
 
     /// <summary>
     /// Resets the device. Unlike other writes, this command carries no data. An answer would not contain the
@@ -789,13 +830,17 @@ public sealed class DeviceCoordinator
     }
 
     public Task<CommandResult> SetParameterFloatAsync(uint fullAddress, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueFloatAsync(new(fullAddress), value, source, timeout, cancellationToken);
+        EnqueueFloatAsync(new(fullAddress), value, source, null, timeout, cancellationToken);
 
-    public Task<CommandResult> SetFxParameterAsync(int module, int paramIndex, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-        EnqueueFloatAsync(FloatTarget.Fx(module, paramIndex), value, source, timeout, cancellationToken);
+    /// <summary>Writes one value of an effect. While a new effect type is not answered yet, the value is meant for that type.</summary>
+    public Task<CommandResult> SetFxParameterAsync(int module, int paramIndex, float value, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        var typeChange = (uint)module < (uint)_typeChanges.Length ? _typeChanges[module] : null;
+        return EnqueueFloatAsync(FloatTarget.Fx(module, paramIndex), value, source, typeChange is { IsCompleted: false } ? typeChange : null, timeout, cancellationToken);
+    }
 
-    private Task<CommandResult> EnqueueFloatAsync(FloatTarget target, float value, ActionSource source, TimeSpan? timeout, CancellationToken cancellationToken) =>
-        _commands.EnqueueLatest(target, new(value, source, Stopwatch.GetTimestamp()), timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+    private Task<CommandResult> EnqueueFloatAsync(FloatTarget target, float value, ActionSource source, Task<CommandResult>? typeChange, TimeSpan? timeout, CancellationToken cancellationToken) =>
+        _commands.EnqueueLatest(target, new(value, source, Stopwatch.GetTimestamp(), typeChange), timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
 
     /// <summary>
     /// 单模块重置:先关该模块开关,再把当前算法全部参数写回 FxCatalog 默认值。

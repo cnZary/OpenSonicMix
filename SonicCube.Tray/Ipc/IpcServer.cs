@@ -262,9 +262,8 @@ public sealed class IpcServer
             return;
         }
         if (RequestBudget(msg) <= TimeSpan.Zero) { _ = ReplyAsync(conn, msg.RequestId, false, "timeout"); return; }
-        var previousMode = _settings.Current.Mode;
         string? errorCode = SettingsUpdate.Apply(_settings, dto, _startup, (_sentSettings ?? GetSettings()).StartWithWindows == true, out var error);
-        if (errorCode is null) _modeManager.ApplyPersistedMode(previousMode);
+        if (errorCode is null) _modeManager.ApplyPersistedMode();
         _ = ReplyAsync(conn, msg.RequestId, errorCode is null, errorCode, error);
     }
 
