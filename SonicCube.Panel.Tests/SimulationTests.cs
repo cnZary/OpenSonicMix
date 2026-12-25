@@ -264,6 +264,8 @@ public sealed partial class SimulationTests
             AssertWheelLeavesTheClosedAlgorithmListAlone();
             AssertWindowOpensInsideTheScreen();
             AssertWindowFitsSmallScreens();
+            AssertSettingsFitSmallScreens();
+            AssertWheelScrollsTheSettingsNotTheLanguage();
         }
         finally { StopSimulationTimer(window); }
     }

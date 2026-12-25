@@ -441,9 +441,7 @@ public sealed class WorkModeManager
 
     // ── 模式切换 ────────────────────────────────────────────
 
-    /// <summary>动态切换工作模式(见 5.5),不丢命令,不触发自动动作。</summary>
-    public void SetMode(WorkMode mode) => TrySetMode(mode, out _);
-
+    /// <summary>动态切换工作模式(见 5.5),不丢命令,不触发自动动作。配置保存失败时返回 false,模式不变。</summary>
     public bool TrySetMode(WorkMode mode, out string? error)
     {
         var old = CurrentMode;

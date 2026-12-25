@@ -10,60 +10,63 @@
         ResizeMode="NoResize">
   <Grid Margin="16">
     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <StackPanel x:Name="SettingsFields" Grid.Row="0" VerticalAlignment="Top">
-      <GroupBox x:Name="GGeneral" Header="General" Style="{StaticResource CompactGroup}">
-        <StackPanel>
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock x:Name="LLanguage" Style="{StaticResource LabelText}" TextAlignment="Left" VerticalAlignment="Center"/>
-            <ComboBox x:Name="Lang" Grid.Column="1" Height="28" Style="{StaticResource MixerCombo}" ItemContainerStyle="{StaticResource MixerComboItem}"/>
-          </Grid>
-          <CheckBox x:Name="StartWithWindows" Style="{StaticResource PlainCheck}" Margin="0,6,0,0"/>
-        </StackPanel>
-      </GroupBox>
+    <!-- Only scrolls on screens that are too low for all settings; the buttons below always stay visible. -->
+    <ScrollViewer x:Name="FieldsScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel x:Name="SettingsFields" VerticalAlignment="Top">
+        <GroupBox x:Name="GGeneral" Header="General" Style="{StaticResource CompactGroup}">
+          <StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock x:Name="LLanguage" Style="{StaticResource LabelText}" TextAlignment="Left" VerticalAlignment="Center"/>
+              <ComboBox x:Name="Lang" Grid.Column="1" Height="28" Style="{StaticResource MixerCombo}" ItemContainerStyle="{StaticResource MixerComboItem}"/>
+            </Grid>
+            <CheckBox x:Name="StartWithWindows" Style="{StaticResource PlainCheck}" Margin="0,6,0,0"/>
+          </StackPanel>
+        </GroupBox>
 
-      <GroupBox x:Name="GConn" Header="Connection" Style="{StaticResource CompactGroup}">
-        <StackPanel>
-          <TextBlock x:Name="LMidiWorkMode" Style="{StaticResource LabelText}" TextAlignment="Left" Margin="0,0,0,4"/>
+        <GroupBox x:Name="GConn" Header="Connection" Style="{StaticResource CompactGroup}">
+          <StackPanel>
+            <TextBlock x:Name="LMidiWorkMode" Style="{StaticResource LabelText}" TextAlignment="Left" Margin="0,0,0,4"/>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <RadioButton x:Name="ModeLow" Style="{StaticResource PlainRadio}" GroupName="mode"/>
+              <RadioButton x:Name="ModeFast" Grid.Column="1" Style="{StaticResource PlainRadio}" GroupName="mode"/>
+            </Grid>
+          </StackPanel>
+        </GroupBox>
+
+        <GroupBox x:Name="GStartup" Header="Startup Behavior" Style="{StaticResource CompactGroup}">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <RadioButton x:Name="ModeLow" Style="{StaticResource PlainRadio}" GroupName="mode"/>
-            <RadioButton x:Name="ModeFast" Grid.Column="1" Style="{StaticResource PlainRadio}" GroupName="mode"/>
+            <CheckBox x:Name="Enable48V" Style="{StaticResource PlainCheck}"/>
+            <CheckBox x:Name="EnableEFX" Grid.Column="1" Style="{StaticResource PlainCheck}"/>
           </Grid>
-        </StackPanel>
-      </GroupBox>
+        </GroupBox>
 
-      <GroupBox x:Name="GStartup" Header="Startup Behavior" Style="{StaticResource CompactGroup}">
-        <Grid>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <CheckBox x:Name="Enable48V" Style="{StaticResource PlainCheck}"/>
-          <CheckBox x:Name="EnableEFX" Grid.Column="1" Style="{StaticResource PlainCheck}"/>
-        </Grid>
-      </GroupBox>
+        <GroupBox x:Name="GReconnect" Header="Device Reconnection" Style="{StaticResource CompactGroup}">
+          <StackPanel>
+            <CheckBox x:Name="Reapply" Style="{StaticResource PlainCheck}"/>
+            <TextBlock x:Name="ReapplyHint" Style="{StaticResource LabelText}" Foreground="{StaticResource BrushTextTertiary}"
+                       TextAlignment="Left" TextWrapping="Wrap" Margin="28,4,0,0"/>
+          </StackPanel>
+        </GroupBox>
 
-      <GroupBox x:Name="GReconnect" Header="Device Reconnection" Style="{StaticResource CompactGroup}">
-        <StackPanel>
-          <CheckBox x:Name="Reapply" Style="{StaticResource PlainCheck}"/>
-          <TextBlock x:Name="ReapplyHint" Style="{StaticResource LabelText}" Foreground="{StaticResource BrushTextTertiary}"
-                     TextAlignment="Left" TextWrapping="Wrap" Margin="28,4,0,0"/>
-        </StackPanel>
-      </GroupBox>
-
-      <GroupBox x:Name="GOther" Header="Other" Style="{StaticResource CompactGroup}" Margin="0">
-        <StackPanel>
-          <CheckBox x:Name="AlwaysOnTop" Style="{StaticResource PlainCheck}"/>
-          <Grid Margin="0,8,0,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock x:Name="LLogDir" Style="{StaticResource LabelText}" TextAlignment="Left" VerticalAlignment="Center"/>
-            <Button x:Name="OpenLog" Grid.Column="1" Style="{StaticResource SubtleButton}" HorizontalAlignment="Left" MinWidth="80"/>
-          </Grid>
-        </StackPanel>
-      </GroupBox>
-    </StackPanel>
+        <GroupBox x:Name="GOther" Header="Other" Style="{StaticResource CompactGroup}" Margin="0">
+          <StackPanel>
+            <CheckBox x:Name="AlwaysOnTop" Style="{StaticResource PlainCheck}"/>
+            <Grid Margin="0,8,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <TextBlock x:Name="LLogDir" Style="{StaticResource LabelText}" TextAlignment="Left" VerticalAlignment="Center"/>
+              <Button x:Name="OpenLog" Grid.Column="1" Style="{StaticResource SubtleButton}" HorizontalAlignment="Left" MinWidth="80"/>
+            </Grid>
+          </StackPanel>
+        </GroupBox>
+      </StackPanel>
+    </ScrollViewer>
     <Border Grid.Row="1" BorderBrush="{StaticResource BrushDivider}" BorderThickness="0,1,0,0" Margin="0,12,0,0" Padding="0,12,0,0">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

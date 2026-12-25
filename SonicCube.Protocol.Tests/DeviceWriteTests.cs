@@ -112,8 +112,8 @@ public sealed class DeviceWriteTests
             await launchFailed.Task.WaitAsync(Limit);
             if (switchModes)
             {
-                manager.SetMode(WorkMode.LowResource);
-                manager.SetMode(WorkMode.FastConnection);
+                Assert.IsTrue(manager.TrySetMode(WorkMode.LowResource, out _));
+                Assert.IsTrue(manager.TrySetMode(WorkMode.FastConnection, out _));
             }
             // Let commands queued against the missing device finish, then bring it online as the Panel would.
             await coordinator.EnqueueAndWaitAsync(_ => Task.FromResult(CommandResult.Ok())).WaitAsync(Limit);
@@ -236,7 +236,7 @@ public sealed class DeviceWriteTests
             device.Phantom48V = phantomOnReturn;
             // Any attempt of the monitor loop fails until now, so the user's own action comes first.
             await coordinator.EnqueueAndWaitAsync(_ => Task.FromResult(CommandResult.Ok())).WaitAsync(Limit);
-            if (how == "mode switch") manager.SetMode(WorkMode.LowResource);
+            if (how == "mode switch") Assert.IsTrue(manager.TrySetMode(WorkMode.LowResource, out _));
             Volatile.Write(ref present, true);
             var result = how switch
             {
@@ -308,7 +308,7 @@ public sealed class DeviceWriteTests
             if (meanwhile == "user turns 48V off")
                 Assert.IsTrue((await coordinator.SetSwitchAsync(QuickSwitch.Phantom48V, false, ActionSource.ManualTray).WaitAsync(Limit)).Success);
             else if (meanwhile == "mode switch")
-                manager.SetMode(mode == WorkMode.LowResource ? WorkMode.FastConnection : WorkMode.LowResource);
+                Assert.IsTrue(manager.TrySetMode(mode == WorkMode.LowResource ? WorkMode.FastConnection : WorkMode.LowResource, out _));
             else if (meanwhile == "settings turned off")
                 settings.ApplyUpdate(s => s.Startup.EnableEFX = s.Startup.Enable48V = false);
             else if (meanwhile == "reconnect")
@@ -619,7 +619,7 @@ public sealed class DeviceWriteTests
         rig.Manager.NotifyPanelOpened();
         await rig.WaitForAsync(() => !rig.Coordinator.HasPendingWork, "the first attempt has failed");
         Assert.IsFalse(rig.Coordinator.IsConnected);
-        if (switchedFromFastMode) rig.Manager.SetMode(WorkMode.LowResource);
+        if (switchedFromFastMode) Assert.IsTrue(rig.Manager.TrySetMode(WorkMode.LowResource, out _));
         if (!panelStaysOpen) rig.Manager.NotifyPanelClosed();
         await Task.Delay(2500);
         rig.Present = true;
@@ -673,7 +673,7 @@ public sealed class DeviceWriteTests
         await rig.StartAsync();
         rig.DropOut();
         await Task.Delay(1200); // A connection is only checked once it has been quiet for a second.
-        rig.Manager.SetMode(WorkMode.FastConnection);
+        Assert.IsTrue(rig.Manager.TrySetMode(WorkMode.FastConnection, out _));
         await rig.WaitForAsync(() => rig.Coordinator.ConnectEpoch == 2 && rig.Coordinator.IsConnected, "a new connection");
         await Task.Delay(3000); // One round of the monitor loop.
         Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V);

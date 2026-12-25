@@ -261,8 +261,8 @@ internal sealed class TrayApplication : IDisposable
             case CmdOnAir: ToggleSwitch(QuickSwitch.OnAir, shown); break;
             case CmdMasterMute: ToggleSwitch(QuickSwitch.MasterMute, shown); break;
             case CmdMono: ToggleSwitch(QuickSwitch.Mono, shown); break;
-            case CmdModeLow: _modeManager.SetMode(WorkMode.LowResource); break;
-            case CmdModeFast: _modeManager.SetMode(WorkMode.FastConnection); break;
+            case CmdModeLow: ChangeMode(WorkMode.LowResource); break;
+            case CmdModeFast: ChangeMode(WorkMode.FastConnection); break;
             case CmdOpenPanel: OpenPanel(); break;
             case CmdExit: RequestExit(); break;
         }
@@ -281,6 +281,13 @@ internal sealed class TrayApplication : IDisposable
             if (r.ErrorCode is not ("busy" or "shutdown"))
                 ShowBalloon(S(Localization.TrayStrings.Key.ErrToggleFailed), S(Localization.TrayStrings.ErrorMessage(r.ErrorCode)));
         });
+    }
+
+    private void ChangeMode(WorkMode mode)
+    {
+        // The reason is already in the log.
+        if (!_modeManager.TrySetMode(mode, out _))
+            ShowBalloon(S(Localization.TrayStrings.Key.ErrModeNotChanged), S(Localization.TrayStrings.Key.ErrSaveSettings));
     }
 
     private unsafe void ShowBalloon(string title, string body)

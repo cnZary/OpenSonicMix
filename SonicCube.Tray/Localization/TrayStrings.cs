@@ -14,6 +14,7 @@ public static class TrayStrings
         OpenPanel, Exit,
         ErrOpenFailed, ErrOpenFailedHint, ErrToggleFailed, ErrTimeout, ErrNotConnected,
         ErrNotFound, ErrVerify, ErrDevice, ErrOpenPanel, ErrPanelMissing, ErrPanelStart,
+        ErrModeNotChanged, ErrSaveSettings,
         StartupActionsDone, ReconnectActionsDone,
         SettingsReset, SettingsResetHint,
     }
@@ -43,6 +44,8 @@ public static class TrayStrings
         [Key.ErrOpenPanel] = ("无法打开完整面板", "Cannot open the full panel"),
         [Key.ErrPanelMissing] = ("未找到 SonicCube.Panel.exe，请将它与 SonicCube.Tray.exe 放在同一文件夹中", "SonicCube.Panel.exe was not found. It must be in the same folder as SonicCube.Tray.exe."),
         [Key.ErrPanelStart] = (@"SonicCube.Panel.exe 启动失败，详细信息见 %AppData%\SonicCubePanel\logs 中的日志", @"SonicCube.Panel.exe could not be started. The log in %AppData%\SonicCubePanel\logs has the details."),
+        [Key.ErrModeNotChanged] = ("工作模式未更改", "The work mode was not changed"),
+        [Key.ErrSaveSettings] = (@"无法保存设置，详细信息见 %AppData%\SonicCubePanel\logs 中的日志", @"The settings could not be saved. The log in %AppData%\SonicCubePanel\logs has the details."),
         [Key.StartupActionsDone] = ("启动自动动作已执行", "Startup actions applied"),
         [Key.ReconnectActionsDone] = ("重连自动动作已执行", "Reconnect actions applied"),
         [Key.SettingsReset] = ("设置已恢复为默认值", "Settings were reset to defaults"),

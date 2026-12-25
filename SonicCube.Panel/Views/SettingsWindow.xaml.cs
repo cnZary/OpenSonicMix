@@ -1,6 +1,8 @@
 using System.Windows;
+using System.Windows.Input;
 using SonicCube.Panel.Ipc;
 using SonicCube.Panel.Localization;
+using SonicCube.Panel.Startup;
 using SonicCube.Shared.Ipc;
 
 namespace SonicCube.Panel.Views;
@@ -22,12 +24,16 @@ public partial class SettingsWindow : Window
     private bool _confirmingPhantom;
     internal Func<SettingsDto, Task<IpcMessage?>>? SaveSettings { get; set; }
 
+    /// <summary>The part of the screen this window may use. Tests replace it with other screen sizes.</summary>
+    internal Func<Rect?> ScreenArea { get; set; }
+
     public event Action<SettingsDto>? SettingsSaved;
 
     public SettingsWindow(TrayClient? client, SettingsDto current)
     {
         _client = client;
         SaveSettings = client is null ? null : dto => client.UpdateSettingsAsync(dto);
+        ScreenArea = () => ScreenFit.WorkArea(this);
         _settings = current;
         InitializeComponent();
         OpenLog.IsEnabled = _client is not null;
@@ -42,9 +48,32 @@ public partial class SettingsWindow : Window
         WireEvents();
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        KeepOnScreen();
+        // The height follows the content, for example when an error message takes several lines.
+        SizeChanged += (_, _) => KeepOnScreen();
+    }
+
+    private void KeepOnScreen()
+    {
+        if (ScreenArea() is not { } area) return;
+        MaxHeight = area.Height;
+        // SizeChanged comes before Windows resizes the window, so ask the layout for the height and not Windows.
+        Top = Math.Max(area.Top, Math.Min(Top, area.Bottom - ActualHeight));
+    }
+
     private void WireEvents()
     {
         Lang.SelectionChanged += async (_, _) => await OnLanguageChangedAsync();
+        Lang.PreviewMouseWheel += (_, e) =>
+        {
+            if (Lang.IsDropDownOpen) return;
+            // The closed box would pick another language, and the settings would not scroll.
+            e.Handled = true;
+            FieldsScroll.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent });
+        };
         StartWithWindows.Checked += async (_, _) => await SaveAsync();
         StartWithWindows.Unchecked += async (_, _) => await SaveAsync();
         ModeLow.Checked += async (_, _) => await OnModeChangedAsync();
