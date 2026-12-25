@@ -24,8 +24,7 @@ public sealed partial class SimulationTests
             FillDevice(tray, offset: 0);
             tray.Broadcast();
             PumpUntil(() => Field<bool>(window, "_synced"));
-            int Pending() => Field<Dictionary<uint, long>>(window, "_floatRequests").Count
-                + Field<Dictionary<(int Module, int Parameter), long>>(window, "_fxRequests").Count;
+            int Pending() => PendingWrites(window);
 
             var controls = ContinuousControls(window);
             double[] Values() => controls.Select(c => ContinuousValue(c.Control)).ToArray();
@@ -87,6 +86,7 @@ public sealed partial class SimulationTests
 
             // Answers that never come because the device went away must not keep the controls locked.
             foreach (var (_, control) in controls) ControlInteractionTests.Wheel(control);
+            ShowUnrelatedChange(window, tray);
             InvokePrivate(window, "OnDeviceConnectionChanged", false);
             AssertValues(before, "must return to the last known value on disconnect.");
             FillDevice(tray, offset: 8);

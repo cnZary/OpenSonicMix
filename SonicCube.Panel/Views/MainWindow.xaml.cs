@@ -31,8 +31,8 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private Task? _refreshTask;
     private readonly Dictionary<uint, long> _floatRequests = new();
-    private readonly Dictionary<(int Module, int Parameter), long> _fxRequests = new();
-    private readonly Dictionary<uint, (long Generation, int Value)> _switchRequests = new(); // on/off buttons waiting for an answer
+    private readonly Dictionary<(int Module, int Parameter), (long Generation, float Value)> _fxRequests = new();
+    private readonly Dictionary<uint, (long Generation, int Value)> _switchRequests = new(); // on/off buttons and effect types waiting for an answer
     private long _requestGeneration;
     private bool _synced;
     private bool _closing;
@@ -268,7 +268,10 @@ public partial class MainWindow : Window
         UpdateStatus(dto.Connected);
     }
 
-    /// <summary>Reads the Tray's last snapshot, except that a switch still waiting for its answer keeps the clicked value.</summary>
+    /// <summary>
+    /// Reads the Tray's last snapshot, except that a switch, effect type or effect value still waiting for its
+    /// answer stays as chosen. The controls for a new effect type are created on the spot, so they cannot remember that.
+    /// </summary>
     private void LoadState(DeviceStateDto dto)
     {
         var p = new PresetState();
@@ -299,6 +302,8 @@ public partial class MainWindow : Window
             else p.ApplyIndividual(type, location, Payload.Int32(request.Value));
             g.ApplyIndividual(type, request.Value);
         }
+        foreach (var ((module, parameter), request) in _fxRequests)
+            p.FxParaVal[module * PresetState.ParamsPerModule + parameter] = request.Value;
         _preset = p;
         _global = g;
     }
@@ -349,17 +354,16 @@ public partial class MainWindow : Window
         {
             _synced = false;
             // These answers are no longer delivered, so no control may keep waiting for one.
-            foreach (uint address in _floatRequests.Keys) CompleteFloatWrite(address);
-            foreach (var (module, parameter) in _fxRequests.Keys) CompleteFxWrite(module, parameter);
+            var (floats, effects) = (_floatRequests.Keys.ToArray(), _fxRequests.Keys.ToArray());
+            bool wasWaiting = effects.Length > 0 || _switchRequests.Count > 0;
             _floatRequests.Clear();
             _fxRequests.Clear();
+            _switchRequests.Clear();
+            if (wasWaiting) ApplySnapshotToUi(); // First, because the controls then return to these values.
+            foreach (uint address in floats) CompleteFloatWrite(address);
+            foreach (var (module, parameter) in effects) CompleteFxWrite(module, parameter);
             ResetVolumeSynchronization();
             Fx.ResetSynchronization();
-            if (_switchRequests.Count > 0)
-            {
-                _switchRequests.Clear();
-                ApplySnapshotToUi();
-            }
         }
         UpdateUiEnabled();
         BottomBar.SetStatus(Loc.Get(_simulate ? "Simulated" : connected ? (_synced ? "DeviceConnected" : "Syncing")
@@ -385,9 +389,7 @@ public partial class MainWindow : Window
             ApplySimulatedState();
             return;
         }
-        // Choosing an algorithm is not an on/off button; its editor keeps the selection itself.
-        if (CommandAddress.TypeOf(address) == CommandAddress.FxAlgorithm) _ = SendSafe(() => _client!.SetIntAsync(address, value));
-        else _ = SendSwitchAsync(address, value, () => _client!.SetIntAsync(address, value, _lifetime.Token));
+        _ = SendSwitchAsync(address, value, () => _client!.SetIntAsync(address, value, _lifetime.Token));
     }
 
     private void SendFloat(uint address, float value)
@@ -434,8 +436,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Sends an on/off change and keeps showing it until it is answered. A snapshot for some other change can
-    /// arrive first; showing the old value then would make the next click do the opposite of what was meant.
+    /// Sends an on/off change or an effect type and keeps showing it until it is answered. A snapshot for some other
+    /// change can arrive first; showing the old value then would make the next click do the opposite of what was meant.
     /// </summary>
     private async Task SendSwitchAsync(uint address, int value, Func<Task<IpcMessage?>> op)
     {
@@ -498,11 +500,12 @@ public partial class MainWindow : Window
     {
         var key = (module, parameter);
         long generation = ++_requestGeneration;
-        _fxRequests[key] = generation;
-        await SendSafe(() => _client!.SetFxParamAsync(module, parameter, value, _lifetime.Token),
-            () => _fxRequests.TryGetValue(key, out var current) && current == generation);
-        if (_closing || !_fxRequests.TryGetValue(key, out var latest) || latest != generation) return;
+        _fxRequests[key] = (generation, value);
+        bool IsLatest() => _fxRequests.TryGetValue(key, out var latest) && latest.Generation == generation;
+        await SendSafe(() => _client!.SetFxParamAsync(module, parameter, value, _lifetime.Token), IsLatest);
+        if (_closing || !IsLatest()) return;
         _fxRequests.Remove(key);
+        ApplySnapshotToUi(); // First, because the control then shows this value.
         CompleteFxWrite(module, parameter);
     }
 

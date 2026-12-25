@@ -105,6 +105,7 @@ public sealed partial class SimulationTests
                 case CommandAddress.LowCut: State.LowCut[location] = value; break;
                 case CommandAddress.Loopback: State.LoopbackSw[location] = value; break;
                 case CommandAddress.DspRecSwitch: State.DspRecSw = value; break;
+                case CommandAddress.FxAlgorithm: State.FxAlg[location] = value; break; // The values stay until they are written.
                 case CommandAddress.FxModuleEnable:
                     State.FxModuleEn = value == 1 ? State.FxModuleEn | 1 << location : State.FxModuleEn & ~(1 << location);
                     break;

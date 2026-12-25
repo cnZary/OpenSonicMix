@@ -264,6 +264,7 @@ public sealed partial class SimulationTests
             AssertEqStaysPutWhileTrayAnswers();
             AssertControlsStayPutUntilSlowTrayAnswers();
             AssertSwitchesKeepTheClickUntilAnswered();
+            AssertEffectTypeKeepsItsValuesUntilAnswered();
             AssertWheelLeavesTheClosedAlgorithmListAlone();
             AssertWindowOpensInsideTheScreen();
             AssertWindowFitsSmallScreens();

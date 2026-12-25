@@ -34,7 +34,7 @@ public sealed partial class SimulationTests
             var device = tray.State.FxParaVal;
             device[EqParameterBase + 2] = 1000;
             device[EqParameterBase + 3] = 1;
-            int Pending() => Field<Dictionary<(int Module, int Parameter), long>>(window, "_fxRequests").Count;
+            int Pending() => PendingWrites(window);
 
             var eq = GlobalEq(window);
             tray.Broadcast();
