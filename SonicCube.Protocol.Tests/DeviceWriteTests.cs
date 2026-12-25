@@ -43,6 +43,107 @@ public sealed class DeviceWriteTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(3)] // MID Q: a lost change of 0.01 must be noticed too.
+    [DataRow(7)]
+    public async Task ModuleReset_NoticesAnyParameterThatStaysWrong(int lost)
+    {
+        using var device = new EmulatedDevice { LosesParameter = index => index == lost };
+        var defaults = device.UseGlobalEqWithOtherValues();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.ResetModuleAsync(FxCatalog.ModuleGraphEq, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.AreEqual("verify", r.ErrorCode);
+            StringAssert.Contains(r.ErrorDetail, defaults.Single(p => p.AlgId == lost).Name);
+            foreach (var p in defaults.Where(p => p.AlgId != lost))
+            {
+                Assert.AreEqual(p.Default, device.FxParameter(FxCatalog.ModuleGraphEq, p.AlgId), p.Name);
+                Assert.IsFalse(r.ErrorDetail!.Contains(p.Name), $"{p.Name} is right.");
+            }
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task ModuleReset_SendsOnlyLostParametersAgain()
+    {
+        var sent = new int[PresetState.ParamsPerModule];
+        // The second parameter is lost once and the fifth one twice.
+        using var device = new EmulatedDevice { LosesParameter = index => sent[index]++ < (index == 1 ? 1 : index == 4 ? 2 : 0) };
+        var defaults = device.UseGlobalEqWithOtherValues();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.ResetModuleAsync(FxCatalog.ModuleGraphEq, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(r.Success, r.ErrorDetail);
+            foreach (var p in defaults) Assert.AreEqual(p.Default, device.FxParameter(FxCatalog.ModuleGraphEq, p.AlgId), p.Name);
+            CollectionAssert.AreEqual(new[] { 1, 2, 1, 1, 3, 1, 1, 1 }, sent.Take(8).ToArray());
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    public async Task ModuleReset_OfAnUnknownAlgorithmSucceeds()
+    {
+        using var device = new EmulatedDevice(); // Reports algorithm 0, which INST does not have.
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            Assert.IsNull(FxCatalog.FindAlgorithm(FxCatalog.ModuleInst, 0));
+            var r = await coordinator.ResetModuleAsync(FxCatalog.ModuleInst, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(r.Success, r.ErrorDetail);
+            for (int index = 0; index < 6; index++) Assert.AreEqual(50f, device.FxParameter(FxCatalog.ModuleInst, index));
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    [DataRow(true, 0)]
+    [DataRow(true, 500)] // The device confirms first and changes its values later.
+    [DataRow(false, 0)] // Whether a real device confirms a reset is not known.
+    [DataRow(false, 300)]
+    public async Task FullReset_SendsNoDataAndLoadsTheNewValues(bool confirms, int delay)
+    {
+        using var device = new EmulatedDevice { DropWriteReplies = !confirms, ResetDelay = delay, Efx = 1 };
+        device.UseGlobalEqWithOtherValues();
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            Assert.IsTrue((await coordinator.EnsureConnectedAsync(ActionSource.ManualPanel).WaitAsync(Limit)).Success);
+            Assert.AreEqual(1, coordinator.GetStateSnapshot().Efx);
+            int updates = 0;
+            coordinator.DeviceMessage += (address, _) => { if (address == CommandAddress.Preset) Interlocked.Increment(ref updates); };
+
+            var r = await coordinator.SetParameterAsync(CommandAddress.CommandReset, 0, ActionSource.ManualPanel).WaitAsync(Limit);
+            Assert.IsTrue(r.Success, r.ErrorDetail);
+            Assert.AreEqual(0, device.ResetDataLength);
+            var state = coordinator.GetStateSnapshot();
+            Assert.AreEqual(EmulatedDevice.SendAfterReset, state.Send[0]);
+            Assert.AreEqual(0f, state.FxParaVal[PresetState.ParamsPerModule], "first Global EQ parameter");
+            Assert.AreEqual(0, state.Efx, "The reset also changes the global switches.");
+            Assert.IsGreaterThan(0, updates, "The Panel gets the new values.");
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task FullReset_WithoutAnyEffect(bool confirms)
+    {
+        using var device = new EmulatedDevice { DropWriteReplies = !confirms, IgnoredWrites = int.MaxValue };
+        var coordinator = new DeviceCoordinator(device.OpenSession);
+        try
+        {
+            var r = await coordinator.SetParameterAsync(CommandAddress.CommandReset, 0, ActionSource.ManualPanel).WaitAsync(Limit);
+            // Confirmed: everything already had its default. Not confirmed: the reset was probably lost.
+            Assert.AreEqual(confirms ? null : "timeout", r.ErrorCode);
+        }
+        finally { coordinator.Shutdown(); }
+    }
+
+    [TestMethod]
     [DataRow(CommandAddress.Efx)]
     [DataRow(CommandAddress.Mono)]
     public async Task Switch_AppliedButReplyLost_SucceedsAfterReadingDevice(uint address)
@@ -682,7 +783,8 @@ public sealed class DeviceWriteTests
     /// <summary>Answers requests from a byte-accurate preset/global image, with optional lost writes or replies.</summary>
     private sealed class EmulatedDevice : IDisposable
     {
-        private const int FxOffset = 16 + 6 * 4;
+        private const int AlgorithmOffset = 16;
+        private const int FxOffset = AlgorithmOffset + 6 * 4;
         private const int SendOffset = FxOffset + 96 * 4 + 8 + 6 * 4;
         private const int PhaseOffset = SendOffset - 2 * 4;
         private const int MonoOffset = SendOffset + 2 * 4;
@@ -698,6 +800,32 @@ public sealed class DeviceWriteTests
         public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
         public float Phase(int channel) => BitConverter.ToSingle(_preset, PhaseOffset + channel * 4);
         public int Mono => _preset[MonoOffset];
+        public float FxParameter(int module, int index) => BitConverter.ToSingle(_preset, FxOffset + (module * PresetState.ParamsPerModule + index) * 4);
+
+        /// <summary>Whether the write of the effect parameter with this number is lost.</summary>
+        public Func<int, bool>? LosesParameter;
+
+        public const float SendAfterReset = 0.25f;
+        /// <summary>How long the device keeps its old values after a reset, in milliseconds.</summary>
+        public int ResetDelay;
+        public int ResetDataLength = -1;
+
+        /// <summary>Selects the Global EQ algorithm and moves each of its parameters one step away from the default.</summary>
+        public FxParamDef[] UseGlobalEqWithOtherValues()
+        {
+            var algorithm = FxCatalog.GetModule(FxCatalog.ModuleGraphEq)!.Algorithms.Single();
+            BitConverter.TryWriteBytes(_preset.AsSpan(AlgorithmOffset + FxCatalog.ModuleGraphEq * 4), algorithm.FxId);
+            foreach (var p in algorithm.Params)
+                BitConverter.TryWriteBytes(_preset.AsSpan(FxOffset + (FxCatalog.ModuleGraphEq * PresetState.ParamsPerModule + p.AlgId) * 4), p.Default + p.Step);
+            return algorithm.Params;
+        }
+
+        private void LoadDefaults()
+        {
+            Array.Clear(_preset);
+            Array.Clear(_global);
+            BitConverter.TryWriteBytes(_preset.AsSpan(SendOffset), SendAfterReset);
+        }
 
         /// <summary>Called with the address of each write, before and after it is applied.</summary>
         public Action<uint>? BeforeWrite, AfterWrite;
@@ -782,8 +910,13 @@ public sealed class DeviceWriteTests
                 case CommandAddress.Phase or CommandAddress.Phase + (1u << 24):
                     if (applied) data.CopyTo(_preset, PhaseOffset + CommandAddress.LocationOf(address) * 4);
                     return null;
+                case CommandAddress.CommandReset:
+                    ResetDataLength = data.Length;
+                    if (applied && ResetDelay == 0) LoadDefaults();
+                    else if (applied) _ = Task.Delay(ResetDelay).ContinueWith(_ => LoadDefaults());
+                    break;
                 case CommandAddress.FxParameter:
-                    if (applied)
+                    if (applied && LosesParameter?.Invoke(Payload.ReadInt32(data.AsSpan(4))) != true)
                         data.AsSpan(8, 4).CopyTo(_preset.AsSpan(FxOffset
                             + (Payload.ReadInt32(data) * 16 + Payload.ReadInt32(data.AsSpan(4))) * 4));
                     return null;

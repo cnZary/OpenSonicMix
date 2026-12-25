@@ -563,6 +563,9 @@ public sealed class DeviceCoordinator
     private const float FineTolerance = 0.005f;
     private const int GlobalEqQParameter = 3;
 
+    private static float FxTolerance(int module, int paramIndex) =>
+        module == FxCatalog.ModuleGraphEq && paramIndex == GlobalEqQParameter ? FineTolerance : DefaultTolerance;
+
     private async Task<CommandResult> WriteFloatVerifiedAsync(uint fullAddress, float value, CancellationToken ct)
     {
         var s = _session!;
@@ -639,8 +642,47 @@ public sealed class DeviceCoordinator
                 return CommandResult.Fail("user_changed", "用户已手动操作该开关");
             if (CommandAddress.TypeOf(fullAddress) == CommandAddress.FxModuleEnable)
                 return await WriteFxModuleEnableAsync(CommandAddress.LocationOf(fullAddress), value, ct).ConfigureAwait(false);
+            if (fullAddress == CommandAddress.CommandReset)
+                return await ResetPresetAsync(ct).ConfigureAwait(false);
             return await WriteIntVerifiedAsync(fullAddress, value, ct).ConfigureAwait(false);
         }, ct), timeout ?? TimeSpan.FromSeconds(15), cancellationToken);
+
+    /// <summary>
+    /// Resets the device. Unlike other writes, this command carries no data. An answer would not contain the
+    /// new values either, so they are read from the device afterwards, which also updates the Panel.
+    /// </summary>
+    private async Task<CommandResult> ResetPresetAsync(CancellationToken ct)
+    {
+        var s = _session!;
+        try
+        {
+            byte[] before = await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false);
+            bool confirmed = true;
+            try { await s.SetAsync(CommandAddress.CommandReset, [], ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { confirmed = false; }
+
+            // How long the device needs is not known: wait up to a second for the first change, and then
+            // until two answers in a row are the same.
+            byte[] after = before;
+            for (int read = 0; read < 5; read++)
+            {
+                await Task.Delay(200, ct).ConfigureAwait(false);
+                byte[] current = await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false);
+                bool settled = current.AsSpan().SequenceEqual(after) && !current.AsSpan().SequenceEqual(before);
+                after = current;
+                if (settled) break;
+            }
+            await s.RequestAsync(CommandAddress.Global, ct).ConfigureAwait(false);
+
+            // Without a confirmation, changed values still show that the reset has worked.
+            if (confirmed || !after.AsSpan().SequenceEqual(before)) return CommandResult.Ok();
+            return CommandResult.Fail("timeout", "设备未确认重置");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return CommandResult.Fail("timeout", "重置时读回超时");
+        }
+    }
 
     /// <summary>
     /// FXMODULEEN 专用写入(真机实测):设备按 location 置位/清位,但确认回包载荷恒为 0、不含新位图。
@@ -683,8 +725,7 @@ public sealed class DeviceCoordinator
         EnqueueLatestAsync((0, module, paramIndex), ct => RunOnDeviceAsync(source, async _ =>
         {
             var s = _session!;
-            float tolerance = module == FxCatalog.ModuleGraphEq && paramIndex == GlobalEqQParameter
-                ? FineTolerance : DefaultTolerance;
+            float tolerance = FxTolerance(module, paramIndex);
             // FX 参数(float)设备不回确认包且偶发丢包:发送→读回,不一致重发,最多 3 次。
             for (int attempt = 0; attempt < 3; attempt++)
             {
@@ -706,7 +747,7 @@ public sealed class DeviceCoordinator
     /// <summary>
     /// 单模块重置:先关该模块开关,再把当前算法全部参数写回 FxCatalog 默认值。
     /// 模块关闭时设备仍应用参数写入(不回确认包,与 float 参数一致),故复用
-    /// SendFxParameterNoConfirmAsync + 整包读回核对;参数间隔 ~20ms。
+    /// SendFxParameterNoConfirmAsync + 整包读回核对全部参数,丢失的重发(最多 3 轮);参数间隔 ~20ms。
     /// 设备端算法不在目录(未知 fxId)时,退化为写该模块所有算法的全部参数默认值。
     /// </summary>
     public Task<CommandResult> ResetModuleAsync(int module, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
@@ -725,26 +766,29 @@ public sealed class DeviceCoordinator
             var alg = FxCatalog.FindAlgorithm(module, s.Preset.FxAlg[module]);
             var defs = alg is not null ? alg.Params
                 : mod.Algorithms.SelectMany(a => a.Params).ToArray();
-            foreach (var p in defs)
+            // The algorithms of an unknown one share their parameter numbers, and each number holds a single value.
+            var missing = defs.GroupBy(p => p.AlgId).Select(same => same.Last()).ToList();
+            for (int attempt = 0; attempt < 3 && missing.Count > 0; attempt++)
             {
-                await s.SendFxParameterNoConfirmAsync(module, p.AlgId, p.Default, ct).ConfigureAwait(false);
-                await Task.Delay(20, ct).ConfigureAwait(false);
-            }
-            // 逐条读回成本高;统一一次整包读回核对末条参数,其余沿用同样通道大概率已应用。
-            if (defs.Length > 0)
-            {
-                for (int attempt = 0; attempt < 3; attempt++)
+                foreach (var p in missing)
                 {
-                    try { await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); break; }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                    { if (attempt == 2) return CommandResult.Fail("timeout", "重置后读回超时"); }
+                    await s.SendFxParameterNoConfirmAsync(module, p.AlgId, p.Default, ct).ConfigureAwait(false);
+                    await Task.Delay(20, ct).ConfigureAwait(false);
                 }
-                var last = defs[^1];
-                float cur = s.Preset.GetFxPara(module, last.AlgId);
-                if (Math.Abs(cur - last.Default) > 0.05f)
-                    return CommandResult.Fail("verify", $"参数读回 {cur:0.00} 与默认 {last.Default:0.00} 不符");
+                await Task.Delay(50, ct).ConfigureAwait(false); // 留设备应用时间
+                try { await s.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    if (attempt == 2) return CommandResult.Fail("timeout", "重置后读回超时");
+                    continue;
+                }
+                missing.RemoveAll(p => Math.Abs(s.Preset.GetFxPara(module, p.AlgId) - p.Default) < FxTolerance(module, p.AlgId));
             }
-            return CommandResult.Ok();
+            if (missing.Count == 0) return CommandResult.Ok();
+            string detail = "未恢复默认值: " + string.Join(", ", missing.Select(p =>
+                $"{p.Name}={s.Preset.GetFxPara(module, p.AlgId):0.00} (默认 {p.Default:0.00})"));
+            Logging.Logger.Warn("Cmd", $"重置 {mod.Name} 失败,{detail}");
+            return CommandResult.Fail("verify", detail);
         }, ct), timeout ?? TimeSpan.FromSeconds(20), cancellationToken);
 
     public void Shutdown()
