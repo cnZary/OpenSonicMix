@@ -761,6 +761,20 @@ public sealed class DeviceWriteTests
         Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V, "This mode has no reconnect actions.");
     }
 
+    /// <summary>A mode change or a lost connection can find the Panel open just before it is closed, and start to look for the device just after.</summary>
+    [TestMethod]
+    public async Task PanelClosedJustBeforeTheSearchStarts_LowResourceModeDoesNotLookForTheDevice()
+    {
+        using var rig = new Rig(WorkMode.LowResource) { Present = false };
+        rig.Manager.NotifyPanelOpened();
+        await rig.WaitForAsync(() => !rig.Coordinator.HasPendingWork, "the first attempt");
+        rig.Manager.NotifyPanelClosed();
+        int before = Volatile.Read(ref rig.PortChecks);
+        typeof(WorkModeManager).GetMethod("StartPanelReconnect", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(rig.Manager, null);
+        await Task.Delay(4500); // It looks every 2 seconds.
+        Assert.AreEqual(before, Volatile.Read(ref rig.PortChecks));
+    }
+
     /// <summary>The user is told what to check, so "the port may be in use" must not appear when the device is unplugged.</summary>
     [TestMethod]
     [DataRow("unplugged", "not_found")]

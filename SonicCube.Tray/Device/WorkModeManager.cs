@@ -297,7 +297,8 @@ public sealed class WorkModeManager
             while (true)
             {
                 try { await Task.Delay(2000, ct); } catch (OperationCanceledException) { return; }
-                if (_coordinator.IsConnected || await TryReconnectAsync(backoff, ActionSource.ManualPanel)) return;
+                // The Panel can be closed at the very moment this is started, too early to cancel it.
+                if (!_coordinator.PanelOpen || _coordinator.IsConnected || await TryReconnectAsync(backoff, ActionSource.ManualPanel)) return;
             }
         });
     }
