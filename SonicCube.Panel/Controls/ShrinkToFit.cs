@@ -7,6 +7,7 @@ namespace SonicCube.Panel.Controls;
 /// <summary>
 /// Shows its content at full size while there is room for it, and scales it down evenly when there is less.
 /// Nothing is cut off, and the wheel stays free for the knobs and faders, which it would not with scrolling.
+/// Set a margin here and not on the content: WPF does not scale margins, so the content would get too little room.
 /// </summary>
 public sealed class ShrinkToFit : Decorator
 {

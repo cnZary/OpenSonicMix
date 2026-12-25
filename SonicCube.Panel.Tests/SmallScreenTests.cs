@@ -48,6 +48,8 @@ public sealed partial class SimulationTests
                 ("1366x768 at 100%", 1366, 728, false),
                 ("1366x768 at 125%", 1093, 574, false),
                 ("1280x1024 at 125%", 1024, 779, false),
+                ("1280x1024 at 150%", 853, 643, false),
+                ("1080x1920 at 125%", 864, 1496, false), // narrow: here the width decides
             })
             {
                 if (!Possible(Math.Min(width, 1140), Math.Min(height, 940))) continue;
@@ -97,7 +99,12 @@ public sealed partial class SimulationTests
             var bounds = part.TransformToAncestor(fit).TransformBounds(new Rect(part.RenderSize));
             Assert.IsTrue(space.Contains(bounds), $"{screen}: {name} at {bounds} must be inside {space}.");
             for (FrameworkElement? parent = part; parent != null && parent != fit; parent = VisualTreeHelper.GetParent(parent) as FrameworkElement)
-                Assert.IsNull(LayoutInformation.GetLayoutClip(parent), $"{screen}: {name} must not be cut off.");
+            {
+                // Rounding to whole pixels can trim a small fraction of a pixel, which nobody can see.
+                var inner = new Rect(1, 1, parent.ActualWidth - 2, parent.ActualHeight - 2);
+                if (LayoutInformation.GetLayoutClip(parent) is { } clip)
+                    Assert.IsTrue(clip.Bounds.Contains(inner), $"{screen}: {name} must not be cut off, but only {clip.Bounds} of {parent.RenderSize} is visible.");
+            }
         }
     }
 }

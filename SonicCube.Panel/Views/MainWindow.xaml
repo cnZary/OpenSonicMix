@@ -13,8 +13,8 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         WindowStartupLocation="CenterScreen">
-  <c:ShrinkToFit NeededWidth="1104" NeededHeight="720">
-    <Grid Margin="16">
+  <c:ShrinkToFit Margin="16" NeededWidth="1072" NeededHeight="688">
+    <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="*"/>      <!-- 主工作区 -->
         <RowDefinition Height="Auto"/>   <!-- 底部全局控制条 -->
