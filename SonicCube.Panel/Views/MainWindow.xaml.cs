@@ -36,6 +36,11 @@ public partial class MainWindow : Window
     private long _requestGeneration;
     private bool _synced;
     private bool _closing;
+    private string _trayStatus = "TrayConnecting"; // text shown while there is no connection to the Tray
+
+    /// <summary>The Tray to start when none is running. Tests replace both, so that they never start the real one.</summary>
+    internal string TrayPath { get; set; } = System.IO.Path.Combine(AppContext.BaseDirectory, "SonicCube.Tray.exe");
+    internal TimeSpan TrayRetryDelay { get; set; } = TimeSpan.FromSeconds(2);
 
     private InputChannelView Mic1 = null!;
     private InputChannelView Line2 = null!;
@@ -171,20 +176,25 @@ public partial class MainWindow : Window
         BottomBar.SetStatus(Loc.Get("TrayConnecting"));
         try
         {
-            string trayPath = System.IO.Path.Combine(AppContext.BaseDirectory, "SonicCube.Tray.exe");
-            if (!await _client!.EnsureConnectedAsync(trayPath, _lifetime.Token))
-            {
-                if (!_closing) UpdateStatus(false);
-                StartRefresh();
-                return;
-            }
-            await _client.SubscribeAndSyncAsync(_lifetime.Token);
+            if (!await ConnectToTrayAsync()) { StartRefresh(); return; }
+            await _client!.SubscribeAndSyncAsync(_lifetime.Token);
             if (_closing) return;
             await LoadSettingsAsync();
             if (_closing) return;
             if (!_synced) StartRefresh();
         }
         catch (OperationCanceledException) { }
+    }
+
+    /// <summary>Connects to the Tray, starting it if necessary. If that fails, the status bar says why.</summary>
+    private async Task<bool> ConnectToTrayAsync()
+    {
+        if (await _client!.EnsureConnectedAsync(TrayPath, _lifetime.Token) || _client.IsConnected) return true;
+        string status = System.IO.File.Exists(TrayPath) ? "TrayNotRunning" : "TrayMissing";
+        if (_closing || status == _trayStatus) return false; // Another message may be shown by now, so do not repeat it.
+        _trayStatus = status;
+        UpdateStatus(false);
+        return false;
     }
 
     private void StartRefresh()
@@ -201,9 +211,13 @@ public partial class MainWindow : Window
             {
                 if (!_client!.IsConnected)
                 {
-                    string trayPath = System.IO.Path.Combine(AppContext.BaseDirectory, "SonicCube.Tray.exe");
-                    if (await _client.EnsureConnectedAsync(trayPath, _lifetime.Token))
-                        await _client.SubscribeAsync(_lifetime.Token);
+                    // The Tray may be started at any time, so waiting for it never ends.
+                    while (!await ConnectToTrayAsync())
+                    {
+                        if (_closing) return;
+                        await Task.Delay(TrayRetryDelay, _lifetime.Token);
+                    }
+                    await _client.SubscribeAsync(_lifetime.Token);
                 }
                 // A Tray that started too late for BeginSync still has to supply its settings.
                 await LoadSettingsAsync();
@@ -222,14 +236,17 @@ public partial class MainWindow : Window
         if (connected && !_synced) StartRefresh();
     }
 
-    /// <summary>Fetches the saved settings once. Returns false while they are still unknown.</summary>
-    private async Task<bool> LoadSettingsAsync()
+    /// <summary>Fetches the saved settings once, or again on request. Returns false while they are still unknown.</summary>
+    private async Task<bool> LoadSettingsAsync(bool again = false)
     {
-        if (_settingsLoaded) return true;
-        var settings = await _client!.GetSettingsAsync(_lifetime.Token);
+        if (_settingsLoaded && !again) return true;
+        var before = _settings;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        if (_settingsLoaded) limit.CancelAfter(TimeSpan.FromSeconds(2)); // The known ones will do.
+        var settings = await _client!.GetSettingsAsync(limit.Token);
         if (_closing) return false;
         // A settings broadcast may have arrived while waiting; it is at least as new as this reply.
-        if (settings != null && !_settingsLoaded) ApplySettings(settings);
+        if (settings != null && ReferenceEquals(before, _settings)) ApplySettings(settings);
         return _settingsLoaded;
     }
 
@@ -345,7 +362,8 @@ public partial class MainWindow : Window
             }
         }
         UpdateUiEnabled();
-        BottomBar.SetStatus(Loc.Get(_simulate ? "Simulated" : !connected ? "DeviceDisconnected" : _synced ? "DeviceConnected" : "Syncing"));
+        BottomBar.SetStatus(Loc.Get(_simulate ? "Simulated" : connected ? (_synced ? "DeviceConnected" : "Syncing")
+            : _client?.IsConnected == true ? "DeviceDisconnected" : _trayStatus)); // Without the Tray, nothing is known about the device.
     }
 
     private void UpdateUiEnabled()
@@ -562,13 +580,14 @@ public partial class MainWindow : Window
     private async void OpenSettings()
     {
         // The dialog saves every field, so opening it on placeholder defaults would overwrite the saved settings.
-        if (_client != null && !_settingsLoaded)
+        // Ask again each time: "Start with Windows" can also be changed in Task Manager, which tells nobody.
+        if (_client != null)
         {
             if (_openingSettings) return;
             _openingSettings = true;
             try
             {
-                if (!await LoadSettingsAsync())
+                if (!await LoadSettingsAsync(again: true))
                 {
                     if (!_closing) BottomBar.SetStatus($"{Loc.Get("Error")}: {Loc.Get("SettingsNotLoaded")}");
                     return;

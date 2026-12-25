@@ -65,6 +65,56 @@ public sealed class TrayClientTests
     }
 
     [TestMethod]
+    public async Task TrayThatCannotBeStarted_IsTriedAFewTimesAndThenOnlyAwaited()
+    {
+        string name = "soniccube-test-" + Guid.NewGuid().ToString("N");
+        string program = Path.Combine(Path.GetTempPath(), name + ".exe");
+        int starts = 0;
+        using var client = new TrayClient(name);
+        client.StartProgram = path => { Assert.AreEqual(program, path); starts++; throw new System.ComponentModel.Win32Exception(5); };
+        try
+        {
+            Assert.IsFalse(await client.EnsureConnectedAsync(program));
+            Assert.AreEqual(0, starts, "The file does not exist yet.");
+            File.WriteAllText(program, "");
+            // The app and its window ask at the same time, and get the same answer.
+            Assert.IsTrue((await Task.WhenAll(client.EnsureConnectedAsync(program), client.EnsureConnectedAsync(program))).All(ok => !ok));
+            Assert.AreEqual(1, starts);
+            for (int i = 0; i < 4; i++) Assert.IsFalse(await client.EnsureConnectedAsync(program));
+            Assert.AreEqual(3, starts);
+
+            using var server = TrayPipe.CreateServer(name);
+            var accepted = server.WaitForConnectionAsync();
+            Assert.IsTrue(await client.EnsureConnectedAsync(program), "Someone else started the Tray.");
+            await accepted;
+            Assert.AreEqual(3, starts);
+        }
+        finally { File.Delete(program); }
+    }
+
+    [TestMethod]
+    public async Task TrayThatIsNotRunning_IsStartedAndConnected()
+    {
+        string name = "soniccube-test-" + Guid.NewGuid().ToString("N");
+        string program = typeof(TrayClientTests).Assembly.Location; // any file that exists
+        NamedPipeServerStream? server = null;
+        Task? accepted = null;
+        using var client = new TrayClient(name);
+        client.StartProgram = async _ =>
+        {
+            await Task.Delay(300);
+            server = TrayPipe.CreateServer(name);
+            accepted = server.WaitForConnectionAsync();
+        };
+        try
+        {
+            Assert.IsTrue(await client.EnsureConnectedAsync(program));
+            await accepted!;
+        }
+        finally { server?.Dispose(); }
+    }
+
+    [TestMethod]
     public void PipeName_DiffersPerUserAndSession()
     {
         using var process = Process.GetCurrentProcess();

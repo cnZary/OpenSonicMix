@@ -5,6 +5,7 @@ using SonicCube.Protocol.Models;
 using SonicCube.Shared.Ipc;
 using SonicCube.Tray.Device;
 using SonicCube.Tray.Settings;
+using SonicCube.Tray.Startup;
 
 namespace SonicCube.Tray.Ipc;
 
@@ -19,6 +20,7 @@ public sealed class IpcServer
     private readonly DeviceCoordinator _coordinator;
     private readonly WorkModeManager _modeManager;
     private readonly SettingsStore _settings;
+    private readonly StartupManager _startup;
     private readonly string _pipeName;
 
     private readonly object _sync = new();
@@ -30,18 +32,20 @@ public sealed class IpcServer
     private CancellationTokenSource? _clientLifetime;
     private long _stateVersion;
     private volatile bool _clientSubscribed;
+    private volatile SettingsDto? _sentSettings; // what the Panel was last told
 
     // 电平合并最新值
     private float[]? _pendingMeters;
     private int _meterBroadcastBusy;
 
     /// <param name="pipeName">Only for tests, which must not use the pipe of a running Tray.</param>
-    public IpcServer(DeviceCoordinator coordinator, WorkModeManager modeManager, SettingsStore settings, string? pipeName = null)
+    public IpcServer(DeviceCoordinator coordinator, WorkModeManager modeManager, SettingsStore settings, StartupManager startup, string? pipeName = null)
     {
         _pipeName = pipeName ?? TrayPipe.Name;
         _coordinator = coordinator;
         _modeManager = modeManager;
         _settings = settings;
+        _startup = startup;
 
         _coordinator.DeviceMessage += OnDeviceMessage;
         _coordinator.Meters += OnMeters;
@@ -259,7 +263,7 @@ public sealed class IpcServer
         }
         if (RequestBudget(msg) <= TimeSpan.Zero) { _ = ReplyAsync(conn, msg.RequestId, false, "timeout"); return; }
         var previousMode = _settings.Current.Mode;
-        string? errorCode = SettingsUpdate.Apply(_settings, dto, Startup.StartupManager.Apply, out var error);
+        string? errorCode = SettingsUpdate.Apply(_settings, dto, _startup, (_sentSettings ?? GetSettings()).StartWithWindows == true, out var error);
         if (errorCode is null) _modeManager.ApplyPersistedMode(previousMode);
         _ = ReplyAsync(conn, msg.RequestId, errorCode is null, errorCode, error);
     }
@@ -282,13 +286,14 @@ public sealed class IpcServer
         }
     }
 
-    private async Task SendSettingsAsync(PipeConnection conn, string? requestId)
+    private SettingsDto GetSettings()
     {
         var s = _settings.Current;
-        var dto = new SettingsDto
+        return new SettingsDto
         {
             Language = s.Language,
-            StartWithWindows = s.StartWithWindows,
+            // What really happens: it may have been turned off in Task Manager.
+            StartWithWindows = s.StartWithWindows && !_startup.IsBlocked,
             WorkMode = s.WorkModeValue,
             IdleDisconnectSeconds = s.IdleDisconnectSeconds,
             Enable48V = s.Startup.Enable48V,
@@ -297,12 +302,16 @@ public sealed class IpcServer
             PhantomPowerConsent = s.Startup.PhantomPowerConsent,
             AlwaysOnTop = s.Panel.AlwaysOnTop,
         };
+    }
+
+    private async Task SendSettingsAsync(PipeConnection conn, string? requestId)
+    {
         await conn.SendAsync(new IpcMessage
         {
             Type = IpcMessageType.CommandResult,
             RequestId = requestId,
             Success = true,
-            Settings = dto,
+            Settings = _sentSettings = GetSettings(),
         });
     }
 
@@ -375,23 +384,7 @@ public sealed class IpcServer
     private void BroadcastSettings()
     {
         if (!_clientSubscribed) return;
-        var s = _settings.Current;
-        Broadcast(new IpcMessage
-        {
-            Type = IpcMessageType.StateChanged,
-            Settings = new SettingsDto
-            {
-                Language = s.Language,
-                StartWithWindows = s.StartWithWindows,
-                WorkMode = s.WorkModeValue,
-                IdleDisconnectSeconds = s.IdleDisconnectSeconds,
-                Enable48V = s.Startup.Enable48V,
-                EnableEFX = s.Startup.EnableEFX,
-                ReapplyOnReconnect = s.Startup.ReapplyOnReconnect,
-                PhantomPowerConsent = s.Startup.PhantomPowerConsent,
-                AlwaysOnTop = s.Panel.AlwaysOnTop,
-            },
-        });
+        Broadcast(new IpcMessage { Type = IpcMessageType.StateChanged, Settings = _sentSettings = GetSettings() });
     }
 
     private void Broadcast(IpcMessage msg)

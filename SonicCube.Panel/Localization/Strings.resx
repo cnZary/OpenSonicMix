@@ -79,6 +79,8 @@
   <data name="DeviceConnected" xml:space="preserve"><value>Device connected</value></data>
   <data name="DeviceDisconnected" xml:space="preserve"><value>Device disconnected</value></data>
   <data name="TrayConnecting" xml:space="preserve"><value>Connecting to tray service…</value></data>
+  <data name="TrayMissing" xml:space="preserve"><value>SonicCube.Tray.exe is missing</value></data>
+  <data name="TrayNotRunning" xml:space="preserve"><value>The tray service is not running. Please start SonicCube.Tray.exe.</value></data>
   <data name="Syncing" xml:space="preserve"><value>Syncing device state…</value></data>
   <data name="SyncCompleted" xml:space="preserve"><value>Sync completed in {0} ms</value></data>
   <data name="Menu" xml:space="preserve"><value>Menu</value></data>

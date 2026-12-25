@@ -45,7 +45,7 @@ public partial class BottomBarView : UserControl
     {
         StatusText.Text = text;
         string brushKey = "BrushOn";
-        if (text == Loc.Get("DeviceDisconnected") || text.StartsWith(Loc.Get("Error"), StringComparison.OrdinalIgnoreCase))
+        if (text == Loc.Get("DeviceDisconnected") || text == Loc.Get("TrayMissing") || text == Loc.Get("TrayNotRunning") || text.StartsWith(Loc.Get("Error"), StringComparison.OrdinalIgnoreCase))
             brushKey = "BrushError";
         else if (text == Loc.Get("TrayConnecting") || text.StartsWith(Loc.Get("Syncing"), StringComparison.OrdinalIgnoreCase) || text == Loc.Get("Simulated"))
             brushKey = "BrushAmber";

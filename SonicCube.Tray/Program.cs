@@ -40,12 +40,12 @@ internal static class Program
         try
         {
             // 自启状态与实际注册表同步(EXE 移动后修正路径)。
-            if (settings.Current.StartWithWindows)
-                Startup.StartupManager.Apply(true);
+            var startup = new Startup.StartupManager();
+            if (settings.Current.StartWithWindows) startup.Repair(true);
 
             var coordinator = new DeviceCoordinator();
             var modeManager = new WorkModeManager(coordinator, settings);
-            var ipc = new IpcServer(coordinator, modeManager, settings);
+            var ipc = new IpcServer(coordinator, modeManager, settings, startup);
             ipc.Start();
 
             // 语言变更时更新托盘菜单文案。

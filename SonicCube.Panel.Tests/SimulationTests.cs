@@ -255,6 +255,8 @@ public sealed partial class SimulationTests
             AssertAutoLanguageStaysSelected();
             AssertEveryKindOfChineseShowsChineseTexts();
             AssertSettingsLoadBeforeEditing();
+            AssertSettingsAreReadAgainEachTime();
+            AssertMissingTrayIsNamedAndAwaited();
             AssertOpenSettingsFollowOutsideChanges();
             AssertMetersClearOnDisconnect();
             AssertGlobalEqZeroLine();

@@ -1,8 +1,11 @@
+using System.Runtime.Versioning;
 using SonicCube.Shared.Ipc;
+using SonicCube.Tray.Startup;
 
 namespace SonicCube.Tray.Settings;
 
 /// <summary>Saves the settings that the Panel sends.</summary>
+[SupportedOSPlatform("windows")]
 public static class SettingsUpdate
 {
     /// <summary>
@@ -10,9 +13,9 @@ public static class SettingsUpdate
     /// "Start with Windows" also needs a registry entry: if Windows refuses to change it, nothing is
     /// saved, so the Panel never shows a setting that has no effect.
     /// </summary>
-    /// <param name="setAutostart">Adds or removes the registry entry and returns whether that worked.</param>
+    /// <param name="autostartShown">What the Panel was last told about "Start with Windows".</param>
     /// <returns>Null once saved, otherwise the error code for the Panel.</returns>
-    public static string? Apply(SettingsStore store, SettingsDto dto, Func<bool, bool> setAutostart, out string? error)
+    public static string? Apply(SettingsStore store, SettingsDto dto, StartupManager startup, bool autostartShown, out string? error)
     {
         var mode = WorkMode.LowResource;
         string? invalid =
@@ -27,10 +30,11 @@ public static class SettingsUpdate
             return "bad_settings";
         }
 
-        bool autostartBefore = store.Current.StartWithWindows;
-        // Every save sends all fields. An unchanged one must not keep the others from being saved.
-        bool autostartChanges = dto.StartWithWindows is { } wanted && wanted != autostartBefore;
-        if (autostartChanges && !setAutostart(!autostartBefore))
+        // Every save sends all fields. Only a value that differs from the one shown is the user's choice: an
+        // unchanged one must not undo what was set in Task Manager since, or keep the others from being saved.
+        bool? chosen = dto.StartWithWindows == autostartShown ? null : dto.StartWithWindows;
+        Action? undo = null;
+        if (chosen is { } enable && (undo = startup.Change(enable)) is null)
         {
             error = null; // The reason is already in the log.
             return "autostart";
@@ -39,7 +43,7 @@ public static class SettingsUpdate
         bool saved = store.TryApplyUpdate(s =>
         {
             if (dto.Language != null) s.Language = dto.Language;
-            if (dto.StartWithWindows.HasValue) s.StartWithWindows = dto.StartWithWindows.Value;
+            if (chosen.HasValue) s.StartWithWindows = chosen.Value;
             if (dto.IdleDisconnectSeconds.HasValue) s.IdleDisconnectSeconds = dto.IdleDisconnectSeconds.Value;
             if (dto.Enable48V.HasValue) s.Startup.Enable48V = dto.Enable48V.Value;
             if (dto.EnableEFX.HasValue) s.Startup.EnableEFX = dto.EnableEFX.Value;
@@ -50,11 +54,11 @@ public static class SettingsUpdate
         }, out error);
         if (!saved)
         {
-            if (autostartChanges) setAutostart(autostartBefore);
+            undo?.Invoke();
             return "settings_save";
         }
         // Repairs an entry that no longer matches, for example after settings.json was reset.
-        if (!autostartChanges && dto.StartWithWindows.HasValue) setAutostart(autostartBefore);
+        if (chosen is null && dto.StartWithWindows.HasValue) startup.Repair(store.Current.StartWithWindows);
         return null;
     }
 }

@@ -21,8 +21,12 @@ public sealed class TrayClient : IDisposable
     private int _requestSeq;
     private readonly Dictionary<string, TaskCompletionSource<IpcMessage>> _pending = new();
     private readonly object _pendingSync = new();
-    // 并发调用共享同一次连接/拉起(Tray 进程最多被启动一次)。
+    // 并发调用共享同一次连接/拉起。
     private readonly SemaphoreSlim _connectGate = new(1, 1);
+    private int _failedAttempts;
+    private int _startsLeft = 3; // If that was not enough, more will not help, and each one may show a Windows prompt.
+    internal Action<string> StartProgram { get; set; } = path =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
 
     public bool IsConnected => _conn?.IsConnected == true;
 
@@ -75,33 +79,37 @@ public sealed class TrayClient : IDisposable
     /// <summary>
     /// 确保连接;失败时立即启动 Tray 进程后重连。
     /// 并发调用经信号量串行(共享同一次连接/拉起);首轮探测用短超时,拉起后密集轮询。
+    /// The Tray is started a few times at most. Later calls only connect to one that was started some other way.
     /// </summary>
     public async Task<bool> EnsureConnectedAsync(string? trayExePath, CancellationToken ct = default)
     {
         if (_disposed) return false;
         if (IsConnected) return true;
+        int failedBefore = Volatile.Read(ref _failedAttempts);
         await _connectGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (IsConnected) return true; // 另一调用者已连上
+            if (_failedAttempts != failedBefore) return false; // The caller we waited for has just tried the same.
             // 首轮短超时:Tray 已在运行时管道即连即通;不在时避免白等。
-            if (await ConnectAsync(400, ct)) return true;
+            // Later calls repeat forever, so they look only once: waiting for a pipe takes processor time.
+            if (await ConnectAsync(_failedAttempts == 0 ? 400 : 0, ct).ConfigureAwait(false)) return true;
 
             // 启动 Tray
-            if (trayExePath != null && File.Exists(trayExePath))
+            if (_startsLeft > 0 && File.Exists(trayExePath))
             {
-                try
-                {
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(trayExePath) { UseShellExecute = true });
-                }
-                catch { }
+                _startsLeft--;
+                bool started = true;
+                try { StartProgram(trayExePath); }
+                catch { started = false; }
                 // 等待其就绪(Tray 为 NativeAOT 秒开,密集轮询尽快接管)
-                for (int i = 0; i < 30; i++)
+                for (int i = 0; started && i < 30; i++)
                 {
-                    if (await ConnectAsync(150, ct)) return true;
-                    await Task.Delay(100, ct);
+                    if (await ConnectAsync(150, ct).ConfigureAwait(false)) return true;
+                    await Task.Delay(100, ct).ConfigureAwait(false);
                 }
             }
+            _failedAttempts++;
             return false;
         }
         finally

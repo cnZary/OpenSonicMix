@@ -143,6 +143,47 @@ public sealed class IpcServerTests
     }
 
     [TestMethod]
+    public async Task AutostartTurnedOffInTaskManager_IsShownAndOnlyTheUserTurnsItOnAgain()
+    {
+        await using var panel = await PanelConnection.OpenAsync();
+        var autostart = panel.Autostart;
+        async Task<bool?> ShownAsync() => (await panel.SendAsync("""{"type":"get_settings"}""")).Settings!.StartWithWindows;
+        // Like the Panel, which sends every field with each save. The Tray first reports the new settings and then answers.
+        async Task<bool?> SaveAsync(bool startWithWindows, bool alwaysOnTop)
+        {
+            panel.TakeBroadcast();
+            var reply = await panel.SendAsync($$$"""{"type":"update_settings","settings":{"startWithWindows":{{{JsonSerializer.Serialize(startWithWindows)}}},"alwaysOnTop":{{{JsonSerializer.Serialize(alwaysOnTop)}}}}}""");
+            Assert.IsTrue(reply.Success, reply.ErrorCode);
+            Assert.AreEqual(alwaysOnTop, panel.Rig.Settings.Current.Panel.AlwaysOnTop);
+            return panel.TakeBroadcast()!.StartWithWindows;
+        }
+
+        await panel.SendAsync("""{"type":"subscribe"}""");
+        Assert.IsFalse(await ShownAsync());
+        Assert.IsTrue(await SaveAsync(startWithWindows: true, alwaysOnTop: false));
+        Assert.IsTrue(autostart.WindowsStartsTheProgram);
+
+        // Turned off in Task Manager while the settings window is open and still shows it as on.
+        autostart.Block();
+        Assert.IsFalse(await SaveAsync(startWithWindows: true, alwaysOnTop: true), "The window must now show what really happens.");
+        Assert.IsFalse(autostart.WindowsStartsTheProgram, "Saving something else must not undo the choice made in Task Manager.");
+        Assert.IsFalse(await SaveAsync(startWithWindows: false, alwaysOnTop: false));
+        Assert.IsFalse(await ShownAsync());
+
+        // Turned on again in Task Manager.
+        autostart.Allow();
+        Assert.IsTrue(await ShownAsync());
+        autostart.Block();
+        Assert.IsFalse(await ShownAsync());
+        Assert.IsTrue(await SaveAsync(startWithWindows: true, alwaysOnTop: false), "The user turned it on in the settings window.");
+        Assert.IsTrue(autostart.WindowsStartsTheProgram);
+
+        Assert.IsFalse(await SaveAsync(startWithWindows: false, alwaysOnTop: false));
+        Assert.IsNull(autostart.Entry);
+        Assert.IsFalse(await ShownAsync());
+    }
+
+    [TestMethod]
     [DataRow(196625u, CommandAddress.Efx)]
     [DataRow(851984u, CommandAddress.Send)]
     [DataRow(196627u, CommandAddress.SysCommandJump)]
@@ -152,23 +193,32 @@ public sealed class IpcServerTests
     {
         private readonly ConcurrentDictionary<string, TaskCompletionSource<IpcMessage>> _replies = new();
         private readonly IpcServer _server;
+        private SettingsDto? _broadcast;
         private PipeConnection _pipe;
         private readonly string _name;
         private int _requests;
         public DeviceWriteTests.Rig Rig { get; }
+        public TestAutostart Autostart { get; }
         public string Settings => JsonSerializer.Serialize(Rig.Settings.Current, SettingsJsonContext.Default.AppSettings);
 
-        private PanelConnection(DeviceWriteTests.Rig rig, IpcServer server, string name, PipeConnection pipe, bool reads)
+        private PanelConnection(DeviceWriteTests.Rig rig, TestAutostart autostart, IpcServer server, string name, PipeConnection pipe, bool reads)
         {
-            (Rig, _server, _name, _pipe) = (rig, server, name, pipe);
+            (Rig, Autostart, _server, _name, _pipe) = (rig, autostart, server, name, pipe);
             if (reads) StartReading();
         }
 
         private void StartReading()
         {
-            _pipe.MessageReceived += msg => { if (msg.RequestId is { } id) _replies[id].TrySetResult(msg); };
+            _pipe.MessageReceived += msg =>
+            {
+                if (msg.RequestId is { } id) _replies[id].TrySetResult(msg);
+                else if (msg.Settings is { } settings) _broadcast = settings;
+            };
             _pipe.StartReadLoop();
         }
+
+        /// <summary>The settings that the Tray sent by itself since the last call.</summary>
+        public SettingsDto? TakeBroadcast() => Interlocked.Exchange(ref _broadcast, null);
 
         public bool IsConnectedInTray => Rig.Coordinator.PanelOpen;
 
@@ -195,9 +245,10 @@ public sealed class IpcServerTests
             var rig = new DeviceWriteTests.Rig(WorkMode.FastConnection);
             rig.Device.UseGlobalEqWithOtherValues();
             string name = "soniccube-ipc-test-" + Guid.NewGuid().ToString("N");
-            var server = new IpcServer(rig.Coordinator, rig.Manager, rig.Settings, name);
+            var autostart = new TestAutostart();
+            var server = new IpcServer(rig.Coordinator, rig.Manager, rig.Settings, autostart.Manager, name);
             server.Start();
-            var panel = new PanelConnection(rig, server, name, new PipeConnection(await ConnectAsync(name)), reads);
+            var panel = new PanelConnection(rig, autostart, server, name, new PipeConnection(await ConnectAsync(name)), reads);
             await rig.WaitForAsync(() => rig.Coordinator.IsConnected && !rig.Coordinator.HasPendingWork, "the device is connected");
             return panel;
         }
@@ -233,6 +284,7 @@ public sealed class IpcServerTests
             await Rig.WaitForAsync(() => !Rig.Coordinator.PanelOpen, "the Tray notices that the Panel is gone");
             _server.Stop();
             Rig.Dispose();
+            Autostart.Dispose();
         }
     }
 }

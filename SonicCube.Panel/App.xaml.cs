@@ -41,11 +41,7 @@ public partial class App : Application
             MainWindow = win;
             _instance.RegisterWindow(win);
 
-            if (client != null)
-            {
-                string trayPath = System.IO.Path.Combine(AppContext.BaseDirectory, "SonicCube.Tray.exe");
-                _ = Task.Run(async () => await client.EnsureConnectedAsync(trayPath));
-            }
+            if (client != null) _ = Task.Run(async () => await client.EnsureConnectedAsync(win.TrayPath));
 
             win.Show();
             // 同步放在窗口显示之后,不阻塞首帧
