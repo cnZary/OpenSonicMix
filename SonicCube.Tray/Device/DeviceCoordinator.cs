@@ -403,11 +403,11 @@ public sealed class DeviceCoordinator
         ChangeSwitchAsync(sw, null, source, timeout, cancellationToken);
 
     /// <summary>
-    /// Turns a quick switch on or off. The tray menu uses this instead of toggling: while disconnected it shows
-    /// the last known state, and toggling a switch that has changed since would do the opposite of the click.
+    /// Turns a quick switch on or off. The tray menu and the Panel use this instead of toggling: they may show an
+    /// older state, and toggling a switch that has changed since would do the opposite of the click.
     /// </summary>
-    public Task<CommandResult> SetSwitchAsync(QuickSwitch sw, bool on, ActionSource source, TimeSpan? timeout = null) =>
-        ChangeSwitchAsync(sw, on ? 1 : 0, source, timeout, CancellationToken.None);
+    public Task<CommandResult> SetSwitchAsync(QuickSwitch sw, bool on, ActionSource source, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        ChangeSwitchAsync(sw, on ? 1 : 0, source, timeout, cancellationToken);
 
     private Task<CommandResult> ChangeSwitchAsync(QuickSwitch sw, int? target, ActionSource source, TimeSpan? timeout, CancellationToken cancellationToken)
     {

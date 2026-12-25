@@ -127,8 +127,9 @@ public sealed class TrayClient : IDisposable
     public Task<IpcMessage?> SetWorkModeAsync(string mode, CancellationToken ct = default) =>
         SendRequestAsync(new IpcMessage { Type = IpcMessageType.SetWorkMode, WorkMode = mode }, ct);
 
-    public Task<IpcMessage?> ToggleAsync(string sw, CancellationToken ct = default) =>
-        SendRequestAsync(new IpcMessage { Type = IpcMessageType.ToggleSwitch, Switch = sw }, ct);
+    /// <summary>Asks for the state the user chose, so a click can never turn into its opposite.</summary>
+    public Task<IpcMessage?> SetSwitchAsync(string sw, bool on, CancellationToken ct = default) =>
+        SendRequestAsync(new IpcMessage { Type = IpcMessageType.ToggleSwitch, Switch = sw, IntValue = on ? 1 : 0 }, ct);
 
     public Task<IpcMessage?> SetIntAsync(uint address, int value, CancellationToken ct = default) =>
         SendRequestAsync(new IpcMessage { Type = IpcMessageType.SetParameter, Address = address, IntValue = value }, ct);

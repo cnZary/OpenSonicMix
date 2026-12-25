@@ -191,7 +191,17 @@ public sealed class IpcServer
             _ = SendErrorAsync(conn, msg.RequestId, "bad_switch", "无效开关");
             return;
         }
-        _ = FinishCommandAsync(conn, msg, _coordinator.ToggleSwitchAsync(sw, ActionSource.ManualPanel, RequestBudget(msg), cancellationToken));
+        if (msg.IntValue is not (null or 0 or 1))
+        {
+            Logging.Logger.Warn("IPC", $"无效开关值: {sw}={msg.IntValue}");
+            _ = SendErrorAsync(conn, msg.RequestId, "bad_param", "无效开关值");
+            return;
+        }
+        // A Panel from an older version sends no value and expects the switch to be toggled.
+        var budget = RequestBudget(msg);
+        _ = FinishCommandAsync(conn, msg, msg.IntValue is { } value
+            ? _coordinator.SetSwitchAsync(sw, value == 1, ActionSource.ManualPanel, budget, cancellationToken)
+            : _coordinator.ToggleSwitchAsync(sw, ActionSource.ManualPanel, budget, cancellationToken));
     }
 
     // Validate before queuing: a rejected write must not open the device or reset the idle timer.

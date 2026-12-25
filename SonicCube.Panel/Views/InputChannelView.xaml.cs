@@ -20,7 +20,7 @@ public partial class InputChannelView : UserControl
 
     public event Action<uint, int>? SetIntRequested;
     public event Action<uint, float>? SetFloatRequested;
-    public event Action<string>? ToggleRequested;
+    public event Action<string, bool>? ToggleRequested;
     public event Action<int>? ShowEffectRequested;
 
     public InputChannelView(int channel)
@@ -46,7 +46,7 @@ public partial class InputChannelView : UserControl
         BtnComp.Click += (_, _) => { if (_suppress) return; int m = _isMic ? FxCatalog.ModuleComp : FxCatalog.ModuleInst; SendFxModuleEnable(m, BtnComp.IsChecked == true); ShowEffectRequested?.Invoke(_isMic ? 0 : 3); };
         BtnEq.Click += (_, _) => { if (_suppress) return; int m = _isMic ? FxCatalog.ModuleGraphEq : FxCatalog.ModuleEq; SendFxModuleEnable(m, BtnEq.IsChecked == true); ShowEffectRequested?.Invoke(_isMic ? 1 : 4); };
         BtnHpf.Click += (_, _) => { if (_suppress) return; SetIntRequested?.Invoke(CommandAddress.WithLocation(CommandAddress.HpfSwitch, _ch), BtnHpf.IsChecked == true ? 1 : 0); ShowEffectRequested?.Invoke(_isMic ? 2 : 5); };
-        Btn48V.Click += (_, _) => { if (_suppress) return; ToggleRequested?.Invoke("Phantom48V"); };
+        Btn48V.Click += (_, _) => { if (_suppress) return; ToggleRequested?.Invoke("Phantom48V", Btn48V.IsChecked == true); };
         BtnPhase.Click += (_, _) => { if (_suppress) return; SetIntRequested?.Invoke(CommandAddress.WithLocation(CommandAddress.Inverse, _ch), BtnPhase.IsChecked == true ? 1 : 0); };
         BtnMute.Click += (_, _) => { if (_suppress) return; SetIntRequested?.Invoke(CommandAddress.WithLocation(CommandAddress.MuteSwitch, _ch), BtnMute.IsChecked == true ? 1 : 0); };
         BtnSolo.Click += (_, _) => { if (_suppress) return; SetIntRequested?.Invoke(CommandAddress.WithLocation(CommandAddress.SoloSwitch, _ch), BtnSolo.IsChecked == true ? 1 : 0); };

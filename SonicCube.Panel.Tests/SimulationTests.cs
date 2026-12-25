@@ -260,6 +260,8 @@ public sealed partial class SimulationTests
             AssertSimulatedEqKeepsBothValues(window);
             AssertEqStaysPutWhileTrayAnswers();
             AssertControlsStayPutUntilSlowTrayAnswers();
+            AssertSwitchesKeepTheClickUntilAnswered();
+            AssertWheelLeavesTheClosedAlgorithmListAlone();
         }
         finally { StopSimulationTimer(window); }
     }

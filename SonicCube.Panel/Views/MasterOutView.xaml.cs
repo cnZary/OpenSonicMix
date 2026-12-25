@@ -15,15 +15,15 @@ public partial class MasterOutView : System.Windows.Controls.UserControl
     private bool _suppress;
 
     public event Action<uint, int>? SetIntRequested;
-    public event Action<string>? ToggleRequested;
+    public event Action<string, bool>? ToggleRequested;
 
     public MasterOutView()
     {
         InitializeComponent();
         BtnDspRec.Click += (_, _) => { if (!_suppress) SetDsp(1); };
         BtnDspMon.Click += (_, _) => { if (!_suppress) SetDsp(0); };
-        BtnMasterMute.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("MasterMute"); };
-        BtnMono.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("Mono"); };
+        BtnMasterMute.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("MasterMute", BtnMasterMute.IsChecked == true); };
+        BtnMono.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("Mono", BtnMono.IsChecked == true); };
         ApplyLocalization();
         Loc.LanguageChanged += ApplyLocalization;
     }

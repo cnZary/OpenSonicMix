@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private Task? _refreshTask;
     private readonly Dictionary<uint, long> _floatRequests = new();
     private readonly Dictionary<(int Module, int Parameter), long> _fxRequests = new();
+    private readonly Dictionary<uint, (long Generation, int Value)> _switchRequests = new(); // on/off buttons waiting for an answer
     private long _requestGeneration;
     private bool _synced;
     private bool _closing;
@@ -244,6 +245,15 @@ public partial class MainWindow : Window
     {
         _state = dto;
         if (_closing) return;
+        _synced = dto.Connected;
+        UpdateUiEnabled();
+        ApplySnapshotToUi();
+        UpdateStatus(dto.Connected);
+    }
+
+    /// <summary>Reads the Tray's last snapshot, except that a switch still waiting for its answer keeps the clicked value.</summary>
+    private void LoadState(DeviceStateDto dto)
+    {
         var p = new PresetState();
         Array.Copy(dto.InverseSw, p.InverseSw, 2);
         Array.Copy(dto.HpfSw, p.HpfSw, 2);
@@ -258,20 +268,27 @@ public partial class MainWindow : Window
         Array.Copy(dto.Phase, p.Phase, 2);
         Array.Copy(dto.Send, p.Send, 2);
         p.MonoSw = dto.MonoSw;
-        _preset = p;
-        _global = new GlobalState
+        var g = new GlobalState
         {
             Phantom48V = dto.Phantom48V, Efx = dto.Efx, ReverbOn = dto.ReverbOn,
             Monitor = dto.Monitor, OnAir = dto.OnAir, MasterMute = dto.MasterMute,
         };
-        _synced = dto.Connected;
-        UpdateUiEnabled();
-        ApplySnapshotToUi();
-        UpdateStatus(dto.Connected);
+        // In the order of the clicks: MUTE and SOLO turn each other off, so the last one wins.
+        foreach (var (address, request) in _switchRequests.OrderBy(r => r.Value.Generation))
+        {
+            uint type = CommandAddress.TypeOf(address);
+            int location = CommandAddress.LocationOf(address);
+            if (type == CommandAddress.FxModuleEnable) p.SetModuleEnabled(location, request.Value != 0);
+            else p.ApplyIndividual(type, location, Payload.Int32(request.Value));
+            g.ApplyIndividual(type, request.Value);
+        }
+        _preset = p;
+        _global = g;
     }
 
     private void ApplySnapshotToUi()
     {
+        if (!_simulate) LoadState(_state);
         Mic1.ApplyState(_preset, _global);
         Line2.ApplyState(_preset, _global);
         Usb.ApplyState(_preset);
@@ -321,6 +338,11 @@ public partial class MainWindow : Window
             _fxRequests.Clear();
             ResetVolumeSynchronization();
             Fx.ResetSynchronization();
+            if (_switchRequests.Count > 0)
+            {
+                _switchRequests.Clear();
+                ApplySnapshotToUi();
+            }
         }
         UpdateUiEnabled();
         BottomBar.SetStatus(Loc.Get(_simulate ? "Simulated" : !connected ? "DeviceDisconnected" : _synced ? "DeviceConnected" : "Syncing"));
@@ -345,7 +367,9 @@ public partial class MainWindow : Window
             ApplySimulatedState();
             return;
         }
-        _ = SendSafe(() => _client!.SetIntAsync(address, value));
+        // Choosing an algorithm is not an on/off button; its editor keeps the selection itself.
+        if (CommandAddress.TypeOf(address) == CommandAddress.FxAlgorithm) _ = SendSafe(() => _client!.SetIntAsync(address, value));
+        else _ = SendSwitchAsync(address, value, () => _client!.SetIntAsync(address, value, _lifetime.Token));
     }
 
     private void SendFloat(uint address, float value)
@@ -370,7 +394,7 @@ public partial class MainWindow : Window
         _ = SendFxWithFeedbackAsync(module, algId, value);
     }
 
-    private void Toggle(string sw)
+    private void Toggle(string sw, bool on)
     {
         if (_simulator != null)
         {
@@ -378,7 +402,32 @@ public partial class MainWindow : Window
             ApplySimulatedState();
             return;
         }
-        _ = SendSafe(() => _client!.ToggleAsync(sw));
+        uint address = sw switch
+        {
+            "Phantom48V" => CommandAddress.Phantom48V,
+            "Efx" => CommandAddress.Efx,
+            "Monitor" => CommandAddress.Monitor,
+            "OnAir" => CommandAddress.OnAir,
+            "MasterMute" => CommandAddress.MasterMute,
+            "Mono" => CommandAddress.Mono,
+            _ => throw new ArgumentOutOfRangeException(nameof(sw), sw, null),
+        };
+        _ = SendSwitchAsync(address, on ? 1 : 0, () => _client!.SetSwitchAsync(sw, on, _lifetime.Token));
+    }
+
+    /// <summary>
+    /// Sends an on/off change and keeps showing it until it is answered. A snapshot for some other change can
+    /// arrive first; showing the old value then would make the next click do the opposite of what was meant.
+    /// </summary>
+    private async Task SendSwitchAsync(uint address, int value, Func<Task<IpcMessage?>> op)
+    {
+        long generation = ++_requestGeneration;
+        _switchRequests[address] = (generation, value);
+        bool IsLatest() => _switchRequests.TryGetValue(address, out var latest) && latest.Generation == generation;
+        await SendSafe(op, IsLatest);
+        if (_closing || !IsLatest()) return;
+        _switchRequests.Remove(address);
+        ApplySnapshotToUi();
     }
 
     private async Task<IpcMessage?> SendSafe(Func<Task<IpcMessage?>> op, Func<bool>? isCurrent = null)

@@ -81,6 +81,35 @@ public sealed class PanelInstanceTests
         }
     }
 
+    [TestMethod]
+    [DataRow(WindowState.Normal, false)]
+    [DataRow(WindowState.Maximized, false)]
+    [DataRow(WindowState.Normal, true)]
+    [DataRow(WindowState.Maximized, true)]
+    public void Activation_KeepsTheWindowSizeTheUserChose(WindowState chosen, bool minimized)
+    {
+        string root = InstanceRoot();
+        using var owner = new PanelInstance(false, root);
+        using var secondary = new PanelInstance(false, root);
+        Window? window = null;
+        try
+        {
+            window = CreateWindow("Panel instance regression: size");
+            // Keeps the maximized window small, so the test does not cover the whole screen.
+            window.MaxWidth = 240;
+            window.MaxHeight = 140;
+            Register(owner, window, beforeShow: true);
+            window.WindowState = chosen;
+            if (minimized) window.WindowState = WindowState.Minimized;
+            DrainDispatcher();
+
+            Assert.IsTrue(CompleteWithDispatcher(secondary.ActivateExistingAsync()));
+            DrainDispatcher();
+            Assert.AreEqual(chosen, window.WindowState);
+        }
+        finally { window?.Close(); }
+    }
+
     private static string InstanceRoot() =>
         $@"Local\SonicCube.Panel.Tests.{Environment.ProcessId}.{Guid.NewGuid():N}";
 

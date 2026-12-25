@@ -92,7 +92,8 @@ public sealed class PanelInstance : IDisposable
             }, IntPtr.Zero);
             if (found != IntPtr.Zero)
             {
-                ShowWindowAsync(found, RestoreWindow);
+                // Restoring a window that is not minimized would shrink a maximized one to its normal size.
+                if (IsIconic(found)) ShowWindowAsync(found, RestoreWindow);
                 var popup = GetLastActivePopup(found);
                 SetForegroundWindow(popup != IntPtr.Zero && IsWindowVisible(popup) ? popup : found);
                 return true;
@@ -134,6 +135,10 @@ public sealed class PanelInstance : IDisposable
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ShowWindowAsync(IntPtr handle, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr handle);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetLastActivePopup(IntPtr handle);

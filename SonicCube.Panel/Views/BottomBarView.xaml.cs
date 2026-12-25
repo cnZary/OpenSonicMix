@@ -15,15 +15,15 @@ public partial class BottomBarView : UserControl
 {
     private bool _suppress;
 
-    public event Action<string>? ToggleRequested;
+    public event Action<string, bool>? ToggleRequested;
     public event Action? MenuRequested;
 
     public BottomBarView()
     {
         InitializeComponent();
-        BtnEfx.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("Efx"); };
-        BtnMonitor.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("Monitor"); };
-        BtnOnAir.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("OnAir"); };
+        BtnEfx.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("Efx", BtnEfx.IsChecked == true); };
+        BtnMonitor.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("Monitor", BtnMonitor.IsChecked == true); };
+        BtnOnAir.Click += (_, _) => { if (!_suppress) ToggleRequested?.Invoke("OnAir", BtnOnAir.IsChecked == true); };
         MenuBtn.Click += (_, _) => MenuRequested?.Invoke();
         ApplyLocalization();
         Loc.LanguageChanged += ApplyLocalization;

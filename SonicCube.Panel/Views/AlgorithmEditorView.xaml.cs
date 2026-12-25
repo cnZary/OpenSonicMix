@@ -31,6 +31,8 @@ public partial class AlgorithmEditorView : UserControl
         _module = module;
         InitializeComponent();
         AlgSelect.SelectionChanged += (_, _) => OnAlgorithmSelected();
+        // Scrolling over the closed box would pick another algorithm and reset its parameters. The open list still scrolls.
+        AlgSelect.PreviewMouseWheel += (_, e) => e.Handled = !AlgSelect.IsDropDownOpen;
         LoadAlgorithms();
     }
 

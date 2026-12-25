@@ -25,7 +25,7 @@ public sealed partial class SimulationTests
             var connecting = client.ConnectAsync();
             PumpUntil(() => accepted.IsCompleted && connecting.IsCompleted);
             _connection = new PipeConnection(_server);
-            _connection.MessageReceived += msg => { if (msg.Type == IpcMessageType.SetParameter) _writes.Enqueue(msg); };
+            _connection.MessageReceived += msg => { if (msg.Type is IpcMessageType.SetParameter or IpcMessageType.ToggleSwitch) _writes.Enqueue(msg); };
             _connection.StartReadLoop();
         }
 
@@ -33,6 +33,9 @@ public sealed partial class SimulationTests
         public DeviceStateDto State { get; } = new() { Connected = true, FxModuleEn = 31 };
 
         public int WaitingWrites => _writes.Count;
+
+        /// <summary>The on/off values that were asked for, oldest first; null means "toggle".</summary>
+        public int?[] WaitingValues => _writes.Select(write => write.IntValue).ToArray();
 
         public void Broadcast()
         {
@@ -59,6 +62,8 @@ public sealed partial class SimulationTests
 
         private void Apply(IpcMessage write)
         {
+            if (write.Type == IpcMessageType.ToggleSwitch) { ApplySwitch(write.Switch!, write.IntValue); return; }
+            if (write.IntValue is { } intValue) { ApplyInt(write.Address!.Value, intValue); return; }
             float value = write.FloatValue!.Value;
             if (write.Module is { } module)
             {
@@ -73,6 +78,47 @@ public sealed partial class SimulationTests
                 _ => throw new NotSupportedException($"Unexpected write to 0x{address:X}."),
             };
             target[CommandAddress.LocationOf(address)] = value;
+        }
+
+        // Like the real Tray: a value sets the switch, no value toggles it.
+        private void ApplySwitch(string name, int? value)
+        {
+            switch (name)
+            {
+                case "Phantom48V": State.Phantom48V = value ?? 1 - State.Phantom48V; break;
+                case "Efx": State.Efx = value ?? 1 - State.Efx; break;
+                case "Monitor": State.Monitor = value ?? 1 - State.Monitor; break;
+                case "OnAir": State.OnAir = value ?? 1 - State.OnAir; break;
+                case "MasterMute": State.MasterMute = value ?? 1 - State.MasterMute; break;
+                case "Mono": State.MonoSw = value ?? 1 - State.MonoSw; break;
+                default: throw new NotSupportedException($"Unexpected switch {name}.");
+            }
+        }
+
+        private void ApplyInt(uint address, int value)
+        {
+            int location = CommandAddress.LocationOf(address);
+            switch (CommandAddress.TypeOf(address))
+            {
+                case CommandAddress.Inverse: State.InverseSw[location] = value; break;
+                case CommandAddress.HpfSwitch: State.HpfSw[location] = value; break;
+                case CommandAddress.LowCut: State.LowCut[location] = value; break;
+                case CommandAddress.Loopback: State.LoopbackSw[location] = value; break;
+                case CommandAddress.DspRecSwitch: State.DspRecSw = value; break;
+                case CommandAddress.FxModuleEnable:
+                    State.FxModuleEn = value == 1 ? State.FxModuleEn | 1 << location : State.FxModuleEn & ~(1 << location);
+                    break;
+                // The device turns off the other one of these two by itself.
+                case CommandAddress.MuteSwitch:
+                    State.MuteSw[location] = value;
+                    if (value == 1 && location < 2) State.SoloSw[location] = 0;
+                    break;
+                case CommandAddress.SoloSwitch:
+                    State.SoloSw[location] = value;
+                    if (value == 1) State.MuteSw[location] = 0;
+                    break;
+                default: throw new NotSupportedException($"Unexpected write to 0x{address:X}.");
+            }
         }
 
         public void Dispose()
