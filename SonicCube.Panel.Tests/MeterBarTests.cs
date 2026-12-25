@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using SonicCube.Panel.Controls;
 
 [assembly: DoNotParallelize]
@@ -369,6 +372,131 @@ public sealed class MeterBarTests
         Assert.AreEqual(drop.AddMilliseconds(900), Hold(meter)[0]);
         Step(meter, drop.AddMilliseconds(900), 0.016);
         Assert.AreEqual(0.8, Peak(meter)[0], Tolerance);
+    }
+
+    [TestMethod]
+    public void Resizing_ShowsDrawingsAndMakesBitmapsOnlyForTheFinalSize()
+    {
+        var meter = new MeterBar();
+        InitializeVisuals(meter);
+        var numbers = Numbers(meter);
+        Assert.HasCount(9, numbers);
+        double firstHeight = VisualTreeHelper.GetDrawing(meter).Bounds.Height; // for a height of 300
+        for (int height = 301; height <= 330; height++)
+        {
+            Resize(meter, 38, height);
+            Assert.IsEmpty(Bitmaps(meter), $"Height {height} must not need new bitmaps.");
+            CollectionAssert.AreEqual(numbers, Numbers(meter), "The numbers do not depend on the size.");
+        }
+        Assert.AreEqual(30.0, VisualTreeHelper.GetDrawing(meter).Bounds.Height - firstHeight, 0.1, "The drawing must follow the size.");
+
+        WaitForBitmaps(meter);
+        double dpi = VisualTreeHelper.GetDpi(meter).PixelsPerDip;
+        var bitmaps = Bitmaps(meter);
+        Assert.HasCount(3, bitmaps, "The backdrop and both level bars.");
+        Assert.AreEqual((int)Math.Ceiling(38 * dpi), bitmaps[0].PixelWidth);
+        Assert.AreEqual((int)Math.Ceiling(330 * dpi), bitmaps[0].PixelHeight);
+        Assert.AreSame(bitmaps[1], bitmaps[2]);
+
+        Resize(meter, 38, 330);
+        Assert.HasCount(3, Bitmaps(meter), "Drawing the same size again must keep the bitmaps.");
+        Resize(meter, 38, 340);
+        Assert.IsEmpty(Bitmaps(meter), "Another size must not show bitmaps made for the old one.");
+    }
+
+    [TestMethod]
+    public void Bitmaps_WaitUntilTheSizeStaysTheSame()
+    {
+        var meter = new MeterBar();
+        InitializeVisuals(meter);
+        Resize(meter, 38, 310);
+        Thread.Sleep(120);
+        Resize(meter, 38, 320);
+        var sinceLastChange = Stopwatch.StartNew();
+        WaitForBitmaps(meter);
+        Assert.IsGreaterThanOrEqualTo(100L, sinceLastChange.ElapsedMilliseconds, "A further change must start the wait again.");
+    }
+
+    [TestMethod]
+    public void Bitmaps_LookLikeTheDrawingsTheyReplace()
+    {
+        var meter = new MeterBar();
+        InitializeVisuals(meter);
+        Resize(meter, 38, 287);
+        var host = new ContainerVisual();
+        host.Children.Add(meter);
+        byte[] drawings = Render(host);
+        WaitForBitmaps(meter);
+        Resize(meter, 38, 287); // without a parent, WPF moved it to the corner
+        byte[] bitmaps = Render(host);
+        Assert.IsTrue(drawings.Any(value => value != 0));
+        CollectionAssert.AreEqual(drawings, bitmaps);
+    }
+
+    [TestMethod]
+    public void TooSmallMeter_IsDrawnAgainAtItsFormerSize()
+    {
+        var meter = CreateMeter(-12, -18, 0.8);
+        InitializeVisuals(meter);
+        var fill = (DrawingVisual)VisualTreeHelper.GetChild(meter, 0);
+        Resize(meter, 38, 5); // before the bitmaps for the former size were made
+        Assert.AreEqual(0.0, fill.Opacity);
+        Pump(() => !Field<DispatcherTimer>(meter, "_bakeTimer").IsEnabled);
+        Assert.AreEqual(0.0, fill.Opacity);
+
+        Resize(meter, 38, 300);
+        Assert.AreEqual(1.0, fill.Opacity);
+        WaitForBitmaps(meter);
+        Assert.HasCount(3, Bitmaps(meter));
+    }
+
+    private static void Resize(MeterBar meter, double width, double height)
+    {
+        meter.Measure(new Size(width, height));
+        meter.Arrange(new Rect(20, 20, width, height));
+    }
+
+    // Includes some room around the meter, to also show anything drawn outside of it.
+    private static byte[] Render(Visual host)
+    {
+        double dpi = VisualTreeHelper.GetDpi(host).PixelsPerDip;
+        var picture = new RenderTargetBitmap((int)(80 * dpi), (int)(330 * dpi), 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+        picture.Render(host);
+        var pixels = new byte[picture.PixelWidth * 4 * picture.PixelHeight];
+        picture.CopyPixels(pixels, picture.PixelWidth * 4, 0);
+        return pixels;
+    }
+
+    private static List<BitmapSource> Bitmaps(MeterBar meter)
+    {
+        var found = new List<BitmapSource>();
+        void Collect(Drawing? drawing)
+        {
+            if (drawing is DrawingGroup group) foreach (var child in group.Children) Collect(child);
+            else if (drawing is ImageDrawing image) found.Add((BitmapSource)image.ImageSource);
+        }
+        // The numbers are always small bitmaps, made only once.
+        if (VisualTreeHelper.GetDrawing(meter).Children is [ImageDrawing backdrop]) Collect(backdrop);
+        Collect(VisualTreeHelper.GetDrawing((Visual)VisualTreeHelper.GetChild(meter, 0)));
+        Collect(VisualTreeHelper.GetDrawing((Visual)VisualTreeHelper.GetChild(meter, 2)));
+        return found;
+    }
+
+    // Only while the meter is still shown as a drawing. The numbers are the only bitmaps in it.
+    private static List<ImageSource> Numbers(MeterBar meter) =>
+        ((DrawingGroup)VisualTreeHelper.GetDrawing(meter).Children[0]).Children.OfType<ImageDrawing>().Select(image => image.ImageSource).ToList();
+
+    private static void WaitForBitmaps(MeterBar meter) => Pump(() => Bitmaps(meter).Count == 3);
+
+    private static void Pump(Func<bool> done)
+    {
+        var limit = Stopwatch.StartNew();
+        while (!done())
+        {
+            Assert.IsLessThan(10_000L, limit.ElapsedMilliseconds, "The bitmaps were not made.");
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Thread.Sleep(1);
+        }
     }
 
     private static MeterBar CreateMeter(float leftDb, float rightDb, double initial)

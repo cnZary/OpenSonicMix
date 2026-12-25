@@ -13,7 +13,7 @@ namespace SonicCube.Panel.Controls;
 /// 输入为协议 dB;内部以“满刻度比例 0..1”渲染(dB≤-60→0,dB≥0→1)。
 /// 快攻慢放 + 峰值保持:按实际经过时间计算,不按帧数。
 /// 所有实例统一由静态 CompositionTarget.Rendering 驱动(单一订阅,窗口关闭或电平静止时解除,来信号零延迟唤醒)。
-/// 最小化/不可见时暂停绘制;静态背景(槽、刻度线、dB 数字)与满高渐变+横纹填充按尺寸/DPI 预烘焙为位图,
+/// 最小化/不可见时暂停绘制;静态背景(槽、刻度线、dB 数字)与满高渐变+横纹填充在尺寸/DPI 稳定后烘焙为位图,
 /// 条体与峰值使用保留的子 Visual,逐帧仅更新裁剪和位移,不重建整表绘制指令。
 /// 视觉:分段渐变电平条(绿→黄→红,分界处颜色连续)、右侧 dB 刻度尺(数字 + 刻度线)、双段式峰值保持线。
 /// </summary>
@@ -333,14 +333,19 @@ public sealed class MeterBar : FrameworkElement
     private Typeface? _typeface;
     private LinearGradientBrush? _fill;      // 电平条渐变(绿→黄→红,分界连续)
 
-    // 按控件尺寸/DPI 预烘焙的位图缓存
+    // 按控件尺寸/DPI 构建的静态图层
     private double _cachedW, _cachedH, _cachedDpi;
     private double _cachedYTop, _cachedTrackH, _cachedBarW;
-    private RenderTargetBitmap? _backdropBmp;  // 整表背景:L/R 圆角槽 + 右侧刻度线 + dB 数字
-    private RenderTargetBitmap? _fillBmp;      // 单声道满高填充:渐变 + 横纹间隙(两声道内容一致,共用一张,bar 局部坐标)
-    private double _backdropDestW, _backdropDestH; // 位图目标绘制尺寸(= 像素/dpi,保证 1:1 不缩放模糊)
-    private double _fillDestW, _fillDestH;
+    private Drawing? _backdrop;  // 整表背景:L/R 圆角槽 + 右侧刻度线 + dB 数字
+    private Drawing? _fillLayer; // 单声道满高填充:渐变 + 横纹间隙(两声道内容一致,共用一份,bar 局部坐标)
+    private ScaleLabel[]? _scaleLabels;
+    private double _scaleLabelsDpi;
     private bool _dynamicReady;
+
+    // A bitmap makes the animation cheap but costs more to create than a drawing. While the window is being
+    // resized, every step would need new ones, so show the drawings until the size has stayed the same for a moment.
+    private static readonly TimeSpan BakeDelay = TimeSpan.FromMilliseconds(150);
+    private DispatcherTimer? _bakeTimer;
 
     private void EnsureBrushes()
     {
@@ -389,17 +394,38 @@ public sealed class MeterBar : FrameworkElement
     private static readonly string[] ScaleLabels = ScaleDbs.Select(db => $"{db:0}").ToArray();
     private const double Gap = 2;
 
-    private FormattedText CreateScaleLabel(int i, Brush brush, double dpi) => new(
-        ScaleLabels[i], System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-        _typeface!, 8, brush, dpi);
+    private sealed record ScaleLabel(ImageDrawing Image, double Height, double Baseline);
 
-    private void EnsureStaticCache(double w, double h)
+    /// <summary>
+    /// The dB numbers. They depend only on the DPI, so resizing reuses them. They are always bitmaps, because
+    /// the graphics card draws transparent text brighter, and the numbers would then change once the rest is baked.
+    /// </summary>
+    private ScaleLabel[] GetScaleLabels(double dpi)
+    {
+        if (_scaleLabels is null || _scaleLabelsDpi != dpi)
+        {
+            _scaleLabels = ScaleDbs.Select((db, i) =>
+            {
+                // -3/-12 即黄/红分界,数字提亮呼应颜色阈值
+                var text = new FormattedText(ScaleLabels[i], System.Globalization.CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight, _typeface!, 8, db is 0.0 or -3 or -12 ? _scaleTextHi! : _scaleText!, dpi);
+                var drawing = new DrawingGroup();
+                using (var dc = drawing.Open())
+                    dc.DrawText(text, new Point(BakedSize(text.Width, text.Height, dpi).Width - text.Width, 0)); // 右对齐
+                return new ScaleLabel(Bake(drawing, text.Width, text.Height, dpi), text.Height, text.Baseline);
+            }).ToArray();
+            _scaleLabelsDpi = dpi;
+        }
+        return _scaleLabels;
+    }
+
+    private void EnsureStaticLayers(double w, double h)
     {
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        if (_backdropBmp is not null
+        if (_dynamicReady
             && Math.Abs(w - _cachedW) < 0.05
             && Math.Abs(h - _cachedH) < 0.05
-            && Math.Abs(dpi - _cachedDpi) < 0.001 && _dynamicReady)
+            && Math.Abs(dpi - _cachedDpi) < 0.001)
             return;
 
         _cachedW = w;
@@ -409,8 +435,8 @@ public sealed class MeterBar : FrameworkElement
         const double scaleW = 20;
         double barsW = Math.Max(4, w - scaleW);
         double barW = (barsW - Gap) / 2;
-        var label0 = CreateScaleLabel(0, _scaleTextHi!, dpi);
-        double pad = label0.Height / 2;
+        var labels = GetScaleLabels(dpi);
+        double pad = labels[0].Height / 2;
         double yTop = pad, trackH = Math.Max(4, h - pad * 2);
 
         _cachedYTop = yTop;
@@ -419,6 +445,8 @@ public sealed class MeterBar : FrameworkElement
 
         var backdrop = new DrawingGroup();
         backdrop.GuidelineSet = new GuidelineSet([0, barW, barW + Gap, barsW, w], null);
+        // Cut off at the edges like the bitmap is, so nothing disappears once this is baked.
+        backdrop.ClipGeometry = new RectangleGeometry(new Rect(BakedSize(w, h, dpi)));
         using (var dc = backdrop.Open())
         {
             // 1. L / R 两个圆角槽
@@ -428,34 +456,22 @@ public sealed class MeterBar : FrameworkElement
                 dc.DrawRoundedRectangle(_track, _trackPen, barSlot, 2, 2);
             }
 
-            // 2. dB 刻度:数字右对齐于刻度区;-3/-12 即黄/红分界,数字提亮呼应颜色阈值
+            // 2. dB 刻度:数字右对齐于刻度区
             for (int i = 0; i < ScaleDbs.Length; i++)
             {
-                double db = ScaleDbs[i];
-                double y = yTop + trackH * (1 - DbToNorm(db));
+                double y = yTop + trackH * (1 - DbToNorm(ScaleDbs[i]));
                 double ys = Math.Round(y) + 0.5;
                 dc.DrawLine(_tickPen, new Point(barsW + 1, ys), new Point(barsW + 4, ys));
-                bool hi = db is 0.0 or -3 or -12;
-                var t = i == 0 ? label0 : CreateScaleLabel(i, hi ? _scaleTextHi! : _scaleText!, dpi);
-                dc.DrawText(t, new Point(w - t.Width, y - t.Height / 2));
+                var label = labels[i];
+                // Whole pixels keep the number sharp. Rounding its baseline puts it where WPF would put the text.
+                double labelY = (Math.Round((y - label.Height / 2 + label.Baseline) * dpi) - Math.Round(label.Baseline * dpi)) / dpi;
+                dc.DrawImage(label.Image.ImageSource, new Rect(new Point(w - label.Image.Rect.Width, labelY), label.Image.Rect.Size));
             }
         }
         backdrop.Freeze();
+        _backdrop = backdrop;
 
-        // 背景一次性烘焙为位图(设备像素,向上取整保证内容不被裁;绘制时按 像素/dpi 目标尺寸 1:1 blit)
-        int pixW = Math.Max(1, (int)Math.Ceiling(w * dpi));
-        int pixH = Math.Max(1, (int)Math.Ceiling(h * dpi));
-        var backVis = new DrawingVisual();
-        using (var bdc = backVis.RenderOpen())
-            bdc.DrawDrawing(backdrop);
-        var backBmp = new RenderTargetBitmap(pixW, pixH, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
-        backBmp.Render(backVis);
-        backBmp.Freeze();
-        _backdropBmp = backBmp;
-        _backdropDestW = pixW / dpi;
-        _backdropDestH = pixH / dpi;
-
-        // 满高填充(渐变 + 横纹间隙)烘焙为单张位图,两声道内容一致共用;bar 局部坐标 [0,bw]×[0,trackH]
+        // 满高填充(渐变 + 横纹间隙),两声道内容一致共用;bar 局部坐标 [0,bw]×[0,trackH]
         double yBottom = yTop + trackH;
         double bw = Math.Max(1, barW - 1);
         var segGeo = new StreamGeometry();
@@ -475,34 +491,64 @@ public sealed class MeterBar : FrameworkElement
             }
         }
         segGeo.Freeze();
-        var segDrawing = new GeometryDrawing(_track, null, segGeo);
-        segDrawing.Freeze();
-
-        int fpixW = Math.Max(1, (int)Math.Ceiling(bw * dpi));
-        int fpixH = Math.Max(1, (int)Math.Ceiling(trackH * dpi));
-        var fillVis = new DrawingVisual();
-        using (var fdc = fillVis.RenderOpen())
+        var fill = new DrawingGroup();
+        using (var dc = fill.Open())
         {
-            fdc.DrawRectangle(_fill, null, new Rect(0, 0, bw, trackH));
-            fdc.DrawDrawing(segDrawing);
+            dc.DrawRectangle(_fill, null, new Rect(0, 0, bw, trackH));
+            dc.DrawGeometry(_track, null, segGeo);
         }
-        var fillBmp = new RenderTargetBitmap(fpixW, fpixH, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
-        fillBmp.Render(fillVis);
-        fillBmp.Freeze();
-        _fillBmp = fillBmp;
-        _fillDestW = fpixW / dpi;
-        _fillDestH = fpixH / dpi;
+        fill.Freeze();
+        _fillLayer = fill;
 
+        DrawLevelVisuals();
         for (int i = 0; i < 2; i++)
         {
-            using (var dc = _levelVisuals[i].RenderOpen())
-                dc.DrawImage(_fillBmp, new Rect(0, 0, _fillDestW, _fillDestH));
             _levelVisuals[i].Offset = new Vector(i * (barW + Gap) + 0.5, yTop);
             DrawPeakVisual(i, _peak[i] >= 1 - 3.0 / 60);
         }
         _dynamicReady = true;
         UpdateDynamicVisuals();
+
+        _bakeTimer ??= new DispatcherTimer(BakeDelay, DispatcherPriority.Background, (_, _) => BakeStaticLayers(), Dispatcher);
+        _bakeTimer.Stop(); // every further change starts the wait again
+        _bakeTimer.Start();
     }
+
+    private void DrawLevelVisuals()
+    {
+        foreach (var visual in _levelVisuals)
+        {
+            using var dc = visual.RenderOpen();
+            dc.DrawDrawing(_fillLayer);
+        }
+    }
+
+    private void BakeStaticLayers()
+    {
+        _bakeTimer!.Stop();
+        _backdrop = Bake(_backdrop!, _cachedW, _cachedH, _cachedDpi);
+        _fillLayer = Bake(_fillLayer!, Math.Max(1, _cachedBarW - 1), _cachedTrackH, _cachedDpi);
+        DrawLevelVisuals();
+        InvalidateVisual();
+    }
+
+    /// <summary>烘焙为位图:设备像素向上取整保证内容不被裁,按 像素/dpi 目标尺寸绘制,保证 1:1 不缩放模糊。</summary>
+    private static ImageDrawing Bake(Drawing drawing, double w, double h, double dpi)
+    {
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen()) dc.DrawDrawing(drawing);
+        var size = BakedSize(w, h, dpi);
+        var bitmap = new RenderTargetBitmap((int)Math.Round(size.Width * dpi), (int)Math.Round(size.Height * dpi),
+            96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        bitmap.Freeze();
+        var image = new ImageDrawing(bitmap, new Rect(size));
+        image.Freeze();
+        return image;
+    }
+
+    private static Size BakedSize(double w, double h, double dpi) =>
+        new(Math.Max(1, Math.Ceiling(w * dpi)) / dpi, Math.Max(1, Math.Ceiling(h * dpi)) / dpi);
 
     protected override int VisualChildrenCount => 4;
 
@@ -529,10 +575,8 @@ public sealed class MeterBar : FrameworkElement
             return;
         }
         EnsureBrushes();
-        EnsureStaticCache(w, h);
-
-        dc.DrawImage(_backdropBmp, new Rect(0, 0, _backdropDestW, _backdropDestH));
-
+        EnsureStaticLayers(w, h);
+        dc.DrawDrawing(_backdrop);
     }
 
     private void UpdateDynamicVisuals()
