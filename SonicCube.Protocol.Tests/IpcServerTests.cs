@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Runtime.Versioning;
+using System.Text;
 using System.Text.Json;
 using SonicCube.Protocol.Commands;
 using SonicCube.Protocol.Models;
@@ -126,6 +127,22 @@ public sealed class IpcServerTests
     }
 
     [TestMethod]
+    public async Task ManyRequestsAtOnce_AreAllAnswered()
+    {
+        await using var panel = await PanelConnection.OpenAsync();
+        // More than the Tray reads at once, but few enough for all the replies to wait in the queue.
+        const int count = 900;
+        const string json = """{"type":"get_state","errorDetail":"this only makes the request longer, so that together they are more than one read"}""";
+        Assert.IsGreaterThan(IpcFraming.MaxMessageBytes + 1, count * json.Length);
+
+        var replies = await panel.SendTogetherAsync(json, count);
+
+        Assert.HasCount(count, replies);
+        Assert.IsTrue(replies.All(reply => reply is { Success: true, State.Connected: true }));
+        Assert.IsTrue(panel.IsConnectedInTray);
+    }
+
+    [TestMethod]
     [DataRow(196625u, CommandAddress.Efx)]
     [DataRow(851984u, CommandAddress.Send)]
     [DataRow(196627u, CommandAddress.SysCommandJump)]
@@ -192,6 +209,22 @@ public sealed class IpcServerTests
             var reply = _replies[request.RequestId] = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await _pipe.SendAsync(request);
             return await reply.Task.WaitAsync(Limit);
+        }
+
+        /// <summary>Sends the request several times in a single write.</summary>
+        public async Task<IpcMessage[]> SendTogetherAsync(string json, int count)
+        {
+            var request = JsonSerializer.Deserialize(json, IpcJsonContext.Default.IpcMessage)!;
+            var text = new StringBuilder();
+            var replies = new List<Task<IpcMessage>>();
+            for (int i = 0; i < count; i++)
+            {
+                request.RequestId = $"r{++_requests}";
+                replies.Add((_replies[request.RequestId] = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task);
+                text.Append(Encoding.UTF8.GetString(IpcFraming.Serialize(request))).Append('\n');
+            }
+            await _pipe.Stream.WriteAsync(Encoding.UTF8.GetBytes(text.ToString()));
+            return await Task.WhenAll(replies).WaitAsync(Limit);
         }
 
         public async ValueTask DisposeAsync()

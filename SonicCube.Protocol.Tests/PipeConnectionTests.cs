@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Text;
 using SonicCube.Shared.Ipc;
 
 namespace SonicCube.Protocol.Tests;
@@ -166,6 +167,77 @@ public sealed class PipeConnectionTests
         Assert.IsTrue(server.Overflowed);
         Assert.IsFalse(server.IsConnected);
         await Assert.ThrowsAsync<Exception>(async () => await blocked.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(60)]
+    [DataRow(99)]
+    public async Task MessagesThatFillTheReadBuffer_AllArriveInOrder(int bytesOfTheLastMessageThatDoNotFit)
+    {
+        const int buffer = IpcFraming.MaxMessageBytes + 1, length = 100, count = 2000;
+        string Line(int number, int bytes)
+        {
+            string start = $$"""{"type":"m{{number}}","errorDetail":""";
+            return start + '"' + new string('x', bytes - start.Length - 4) + "\"}\n";
+        }
+        // The longer first message moves the others to the wanted place at the end of the buffer.
+        string text = Line(0, length + (buffer + bytesOfTheLastMessageThatDoNotFit) % length)
+            + string.Concat(Enumerable.Range(1, count - 1).Select(i => Line(i, length)));
+
+        var (messages, connected) = await ReceiveAsync(text, $"m{count - 1}");
+
+        CollectionAssert.AreEqual(Enumerable.Range(0, count).Select(i => $"m{i}").ToArray(), messages);
+        Assert.IsTrue(connected);
+    }
+
+    [TestMethod]
+    public async Task LongestMessageArrives_LongerOneClosesTheConnection()
+    {
+        const string start = "{\"type\":\"long\",\"errorDetail\":\"", end = "\"}", next = "{\"type\":\"next\"}\n";
+        string longest = start + new string('x', IpcFraming.MaxMessageBytes - start.Length - end.Length) + end;
+
+        var (messages, connected) = await ReceiveAsync(longest + "\n" + next, "next");
+        CollectionAssert.AreEqual(new[] { "long", "next" }, messages);
+        Assert.IsTrue(connected);
+
+        (messages, connected) = await ReceiveAsync(longest + " \n" + next, "next");
+        Assert.IsEmpty(messages);
+        Assert.IsFalse(connected);
+
+        // The end of a message that is too long must not be taken for a message of its own.
+        (messages, connected) = await ReceiveAsync(new string('x', IpcFraming.MaxMessageBytes + 1) + next, "next");
+        Assert.IsEmpty(messages);
+        Assert.IsFalse(connected);
+    }
+
+    /// <summary>Writes the text in one piece before the other side starts to read, so its first read fills the whole buffer.</summary>
+    private static async Task<(string[] Messages, bool Connected)> ReceiveAsync(string text, string last)
+    {
+        string name = "soniccube-pipe-test-" + Guid.NewGuid().ToString("N");
+        const int size = IpcFraming.MaxMessageBytes + 2; // Like the pipe of the Tray.
+        using var serverStream = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, size, size);
+        using var clientStream = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var accept = serverStream.WaitForConnectionAsync();
+        await clientStream.ConnectAsync(3000);
+        await accept;
+        using var server = new PipeConnection(serverStream);
+        var messages = new List<string>();
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.MessageReceived += msg =>
+        {
+            messages.Add(msg.Type);
+            if (msg.Type == last) finished.TrySetResult();
+        };
+        server.Disconnected += () => finished.TrySetResult();
+
+        var writing = clientStream.WriteAsync(Encoding.UTF8.GetBytes(text)).AsTask();
+        server.StartReadLoop();
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try { await writing.WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch (IOException) { } // The other side has closed the connection.
+        return (messages.ToArray(), server.IsConnected);
     }
 
     [TestMethod]

@@ -201,9 +201,10 @@ public sealed class PipeConnection : IDisposable
                 int n = await _stream.ReadAsync(_buf.AsMemory(_len, _buf.Length - _len), ct).ConfigureAwait(false);
                 if (n <= 0) break;
                 _len += n;
+                // A full buffer is normal after a pause: it holds many messages. Without a single complete one, the
+                // message is too long. That is reported as an error, so there is always room left for the next read.
                 while (true)
                 {
-                    if (_len >= _buf.Length) { _len = 0; break; } // 溢出,丢弃
                     if (!IpcFraming.TryReadLine(_buf, ref _len, out var msg, out var err))
                     {
                         if (err != null) return;
