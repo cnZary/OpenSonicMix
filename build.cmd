@@ -1,6 +1,6 @@
 @echo off
-rem SonicCubePanel 完整编译入口, 参数透传给 build.ps1
-rem 用法: build.cmd [-Static] [-SkipTests] [-SkipAot] [-NoClean] [-Configuration Debug]
+rem Builds SonicCubePanel completely. All options are passed on to build.ps1.
+rem Usage: build.cmd [-Static] [-SkipTests] [-SkipAot] [-NoClean] [-Configuration Debug]
 where pwsh >nul 2>nul
 if %ERRORLEVEL%==0 (
     pwsh -NoProfile -File "%~dp0build.ps1" %*

@@ -130,8 +130,7 @@ dotnet run --project SonicCube.DeviceConsole -- raw        # 原始收发
 ```
 publish/
 ├── SonicCube.Tray.exe    # NativeAOT 原生 exe, 无运行时依赖
-├── SonicCube.Panel.exe   # 框架依赖单文件(WPF + 内置 Fluent), 需 .NET 10 Desktop Runtime
-└── zh-CN/                # 中文本地化卫星资源(en-US 为默认,内嵌主程序集)
+└── SonicCube.Panel.exe   # 框架依赖单文件(WPF + 内置 Fluent，内含中英文文案), 需 .NET 10 Desktop Runtime
 ```
 
 ### 运行要求
