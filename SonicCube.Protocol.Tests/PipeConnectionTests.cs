@@ -212,6 +212,21 @@ public sealed class PipeConnectionTests
         Assert.IsFalse(connected);
     }
 
+    [TestMethod]
+    [DataRow("\n")]
+    [DataRow("\r\n\n\r\n")]
+    [DataRow("null\n")]
+    public async Task LineWithoutAMessage_DoesNotHoldBackTheNextMessages(string line)
+    {
+        const string first = "{\"type\":\"first\"}\n", second = "{\"type\":\"second\"}\n";
+
+        // Nothing follows the second message that could wake up the reader once more.
+        var (messages, connected) = await ReceiveAsync(line + first + line + second, "second");
+
+        CollectionAssert.AreEqual(new[] { "first", "second" }, messages);
+        Assert.IsTrue(connected);
+    }
+
     /// <summary>Writes the text in one piece before the other side starts to read, so its first read fills the whole buffer.</summary>
     private static async Task<(string[] Messages, bool Connected)> ReceiveAsync(string text, string last)
     {

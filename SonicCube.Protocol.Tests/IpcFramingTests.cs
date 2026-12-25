@@ -67,7 +67,7 @@ public sealed class IpcFramingTests
         var buffer = Encoding.UTF8.GetBytes("\r\n{\"type\":\"get_settings\"}\n");
         int length = buffer.Length;
 
-        Assert.IsFalse(IpcFraming.TryReadLine(buffer, ref length, out var empty, out var error));
+        Assert.IsTrue(IpcFraming.TryReadLine(buffer, ref length, out var empty, out var error));
         Assert.IsNull(empty);
         Assert.IsNull(error);
         Assert.IsTrue(IpcFraming.TryReadLine(buffer, ref length, out var msg, out error));

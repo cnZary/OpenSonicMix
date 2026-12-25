@@ -167,8 +167,8 @@ public static class Logger
             try { File.Delete(OldFile(i)); } catch { }
         var fi = new FileInfo(_currentFile);
         _currentSize = fi.Exists ? fi.Length : 0;
-        if (_currentSize >= _maxFileSize) Roll();
-        _stream = new FileStream(_currentFile, FileMode.Append, FileAccess.Write, FileShare.Read);
+        if (_currentSize >= _maxFileSize) Roll(); // Opens the new file as well; opening it twice would fail.
+        else _stream = new FileStream(_currentFile, FileMode.Append, FileAccess.Write, FileShare.Read);
     }
 
     private static void Roll()

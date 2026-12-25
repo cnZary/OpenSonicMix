@@ -28,6 +28,10 @@ public static class IpcFraming
     }
 
     /// <summary>从缓冲解析完整行,返回消息与剩余缓冲。buffer 内容原地前移。</summary>
+    /// <returns>
+    /// Whether a line was taken out of the buffer, so there may be another one. It has no message if it was blank.
+    /// False without an error means that the rest of the line has not arrived yet.
+    /// </returns>
     public static bool TryReadLine(byte[] buffer, ref int length, out IpcMessage? msg, out string? error)
     {
         msg = null;
@@ -60,7 +64,7 @@ public static class IpcFraming
             Buffer.BlockCopy(buffer, nl + 1, buffer, 0, length - nl - 1);
             length -= nl + 1;
         }
-        return msg != null;
+        return error == null;
     }
 }
 

@@ -42,4 +42,31 @@ public sealed class LoggerTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    [TestMethod]
+    [DataRow(1, 64 * 1024)]
+    [DataRow(3, 64 * 1024)]
+    [DataRow(3, 200 * 1024)] // The limit was higher before.
+    public void FileThatIsAlreadyFullAtStart_LosesNoMessage(int maxFiles, int oldSize)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "SonicCube-log-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            string log = Path.Combine(directory, "tray.log"), old = new('o', oldSize);
+            File.WriteAllText(log, old);
+
+            Logger.Start(directory, maxFileSizeBytes: 0, maxFiles);
+            for (int i = 0; i < 3; i++) Logger.Info("Test", $"#{i}#");
+            Logger.Stop();
+
+            CollectionAssert.AreEqual(new[] { "#0#", "#1#", "#2#" }, Regex.Matches(File.ReadAllText(log), @"#\d+#").Select(match => match.Value).ToArray());
+            Assert.HasCount(Math.Min(maxFiles, 2), Directory.GetFiles(directory));
+            if (maxFiles > 1) Assert.AreEqual(old, File.ReadAllText(Path.Combine(directory, "tray.1.log")));
+        }
+        finally
+        {
+            Logger.Stop();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
 }
