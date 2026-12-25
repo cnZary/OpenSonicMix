@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using SonicCube.Protocol.Commands;
 using SonicCube.Protocol.Frames;
@@ -566,6 +567,26 @@ public sealed class DeviceWriteTests
         await rig.StartAsync();
         Assert.IsTrue(rig.Coordinator.IsConnected);
         await rig.WaitForAsync(() => !rig.Coordinator.IsConnected, "the port is released after the shortest idle time");
+    }
+
+    [TestMethod]
+    public async Task IdleTimer_RestartedFromSeveralThreads_NeitherFailsNorLeavesAnotherTimer()
+    {
+        using var rig = new Rig(WorkMode.LowResource);
+        rig.Settings.ApplyUpdate(s => s.IdleDisconnectSeconds = AppSettings.MinIdleSeconds);
+        await rig.StartAsync();
+        // The end of a command and the reply to it both restart the timer, at nearly the same moment and on different
+        // threads. An error here would leave the Panel without the reply.
+        var clock = Stopwatch.StartNew();
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (clock.ElapsedMilliseconds < 1000) rig.Manager.NotifyUserActivity();
+        }))).WaitAsync(Limit);
+
+        rig.Settings.ApplyUpdate(s => s.IdleDisconnectSeconds = AppSettings.MaxIdleSeconds);
+        rig.Manager.NotifyUserActivity(); // Replaces the last short timer, so none may be left.
+        await Task.Delay(TimeSpan.FromSeconds(AppSettings.MinIdleSeconds + 1));
+        Assert.IsTrue(rig.Coordinator.IsConnected, "Only the timer that was started last may release the port.");
     }
 
     [TestMethod]

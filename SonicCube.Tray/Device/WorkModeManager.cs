@@ -390,10 +390,16 @@ public sealed class WorkModeManager
     public void ScheduleIdleDisconnect()
     {
         if (CurrentMode != WorkMode.LowResource) return;
-        CancelIdle();
-        var cts = new CancellationTokenSource();
-        lock (_sync) _idleCts = cts;
-        _ = IdleCountdownAsync(IdleDelay(_settings.Current.IdleDisconnectSeconds), cts.Token);
+        CancellationToken ct;
+        // In one step: the end of a command and the reply to it restart the timer at nearly the same moment, on
+        // different threads. In between, one could dispose the other's timer or leave it running.
+        lock (_sync)
+        {
+            CancelIdle();
+            _idleCts = new CancellationTokenSource();
+            ct = _idleCts.Token;
+        }
+        _ = IdleCountdownAsync(IdleDelay(_settings.Current.IdleDisconnectSeconds), ct);
     }
 
     /// <summary>
