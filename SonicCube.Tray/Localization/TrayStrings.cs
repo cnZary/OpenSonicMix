@@ -17,6 +17,7 @@ public static class TrayStrings
         ErrModeNotChanged, ErrSaveSettings,
         StartupActionsDone, ReconnectActionsDone,
         SettingsReset, SettingsResetHint,
+        Send, Volume, Muted, NoStateYet,
     }
 
     private static readonly Dictionary<Key, (string Zh, string En)> Table = new()
@@ -50,6 +51,10 @@ public static class TrayStrings
         [Key.ReconnectActionsDone] = ("重连自动动作已执行", "Reconnect actions applied"),
         [Key.SettingsReset] = ("设置已恢复为默认值", "Settings were reset to defaults"),
         [Key.SettingsResetHint] = (@"无法读取 settings.json。原文件保留在 %AppData%\SonicCubePanel 中。", @"settings.json could not be read. The old file is kept in %AppData%\SonicCubePanel."),
+        [Key.Send] = ("发送量", "Send"),
+        [Key.Volume] = ("音量", "Volume"),
+        [Key.Muted] = ("已静音", "muted"),
+        [Key.NoStateYet] = ("尚未连接过设备", "Not connected to the device yet"),
     };
 
     /// <summary>当前界面语言(zh / en)。</summary>

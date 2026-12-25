@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>SonicCube.Panel</RootNamespace>
+    <ApplicationIcon>..\assets\app.ico</ApplicationIcon>
     <!-- 框架依赖单文件,win-x64,不裁剪,不 NativeAOT -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>

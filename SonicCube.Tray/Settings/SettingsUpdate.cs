@@ -22,6 +22,7 @@ public static class SettingsUpdate
             dto.WorkMode is not null && !AppSettings.TryParseMode(dto.WorkMode, out mode) ? $"workMode='{dto.WorkMode}'"
             : dto.Language is not (null or "auto" or "en-US" or "zh-CN") ? $"language='{dto.Language}'"
             : dto.IdleDisconnectSeconds is < AppSettings.MinIdleSeconds or > AppSettings.MaxIdleSeconds ? $"idleDisconnectSeconds={dto.IdleDisconnectSeconds}"
+            : dto.TrayIcon is not null && TrayIconSource.Find(dto.TrayIcon) is null ? $"trayIcon='{dto.TrayIcon}'"
             : null;
         if (invalid is not null)
         {
@@ -50,6 +51,7 @@ public static class SettingsUpdate
             if (dto.ReapplyOnReconnect.HasValue) s.Startup.ReapplyOnReconnect = dto.ReapplyOnReconnect.Value;
             if (dto.PhantomPowerConsent.HasValue) s.Startup.PhantomPowerConsent = dto.PhantomPowerConsent.Value;
             if (dto.AlwaysOnTop.HasValue) s.Panel.AlwaysOnTop = dto.AlwaysOnTop.Value;
+            if (dto.TrayIcon != null) s.TrayIconValue = dto.TrayIcon;
             if (dto.WorkMode != null) s.Mode = mode;
         }, out error);
         if (!saved)

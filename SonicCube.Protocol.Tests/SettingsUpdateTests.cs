@@ -81,6 +81,7 @@ public sealed class SettingsUpdateTests
         {
             StartWithWindows = autostart, Language = "zh-CN", WorkMode = "lowResource", IdleDisconnectSeconds = 30, Enable48V = true,
             EnableEFX = true, ReapplyOnReconnect = false, PhantomPowerConsent = true, AlwaysOnTop = true,
+            TrayIcon = "usbVolume",
         };
         Assert.IsNull(Update(store, dto, out var error), error);
         var saved = new SettingsStore(_path).Load();
@@ -90,6 +91,7 @@ public sealed class SettingsUpdateTests
         Assert.AreEqual(30, saved.IdleDisconnectSeconds);
         Assert.IsTrue(saved.Startup.Enable48V && saved.Startup.EnableEFX && saved.Startup.PhantomPowerConsent && saved.Panel.AlwaysOnTop);
         Assert.IsFalse(saved.Startup.ReapplyOnReconnect);
+        Assert.AreEqual("usbVolume", saved.TrayIcon.Name);
 
         _autostart.AllowChanges();
         Assert.IsNull(Update(store, dto, out error), error);
@@ -120,14 +122,15 @@ public sealed class SettingsUpdateTests
     }
 
     [TestMethod]
-    [DataRow("turbo", null, null, "workMode='turbo'")]
-    [DataRow(null, "xx-YY", null, "language='xx-YY'")]
-    [DataRow(null, null, -1, "idleDisconnectSeconds=-1")]
-    public void InvalidSetting_IsReportedAndNotEvenAutostartIsChanged(string? mode, string? language, int? idleSeconds, string expected)
+    [DataRow("turbo", null, null, null, "workMode='turbo'")]
+    [DataRow(null, "xx-YY", null, null, "language='xx-YY'")]
+    [DataRow(null, null, -1, null, "idleDisconnectSeconds=-1")]
+    [DataRow(null, null, null, "usbSend", "trayIcon='usbSend'")]
+    public void InvalidSetting_IsReportedAndNotEvenAutostartIsChanged(string? mode, string? language, int? idleSeconds, string? trayIcon, string expected)
     {
         var store = StoreWithAutostart(false);
         string before = File.ReadAllText(_path);
-        var dto = new SettingsDto { StartWithWindows = true, WorkMode = mode, Language = language, IdleDisconnectSeconds = idleSeconds };
+        var dto = new SettingsDto { StartWithWindows = true, WorkMode = mode, Language = language, IdleDisconnectSeconds = idleSeconds, TrayIcon = trayIcon };
         Assert.AreEqual("bad_settings", Update(store, dto, out var error));
         StringAssert.Contains(error, expected);
         Assert.AreEqual(before, File.ReadAllText(_path));

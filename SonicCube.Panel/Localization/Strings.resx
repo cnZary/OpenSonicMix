@@ -54,6 +54,8 @@
   <data name="General" xml:space="preserve"><value>General</value></data>
   <data name="Language" xml:space="preserve"><value>Language</value></data>
   <data name="LanguageAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="TrayIcon" xml:space="preserve"><value>Tray icon shows</value></data>
+  <data name="TrayIconFixed" xml:space="preserve"><value>Fixed icon</value></data>
   <data name="StartWithWindows" xml:space="preserve"><value>Start with Windows</value></data>
   <data name="Connection" xml:space="preserve"><value>Connection</value></data>
   <data name="MidiWorkMode" xml:space="preserve"><value>MIDI Work Mode</value></data>

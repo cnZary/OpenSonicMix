@@ -300,6 +300,7 @@ public sealed class IpcServer
             ReapplyOnReconnect = s.Startup.ReapplyOnReconnect,
             PhantomPowerConsent = s.Startup.PhantomPowerConsent,
             AlwaysOnTop = s.Panel.AlwaysOnTop,
+            TrayIcon = s.TrayIcon.Name,
         };
     }
 

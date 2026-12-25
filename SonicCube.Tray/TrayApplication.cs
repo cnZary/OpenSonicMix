@@ -1,3 +1,4 @@
+using SonicCube.Protocol.Commands;
 using SonicCube.Tray.Device;
 using SonicCube.Tray.Native;
 using SonicCube.Tray.Settings;
@@ -13,6 +14,7 @@ namespace SonicCube.Tray;
 internal sealed class TrayApplication : IDisposable
 {
     private const uint WmTrayCallback = Win32.WM_USER + 1;
+    private const uint WmIconOutdated = Win32.WM_USER + 2;
     private const uint TrayIconId = 1;
     private const int RetryTimerId = 1;
     private const uint RetryDelayMs = 2000;
@@ -31,6 +33,9 @@ internal sealed class TrayApplication : IDisposable
 
     private IntPtr _hwnd;
     private IntPtr _hIcon;
+    private int _iconSize;
+    private TrayIconView? _iconView; // what _hIcon and the tooltip show
+    private int _iconOutdated; // 1 while a WmIconOutdated is on its way
     private uint _taskbarCreatedMsg;
     private Win32.WndProcDelegate? _wndProc; // 保持委托存活
     private readonly TrayIconKeeper _icon;
@@ -69,7 +74,13 @@ internal sealed class TrayApplication : IDisposable
 
         _hwnd = Win32.CreateHiddenWindow("SonicCubeTrayWnd", "SonicCubeTray", hInstance);
 
-        _hIcon = LoadTrayIcon();
+        _coordinator.DeviceMessage += (address, _) =>
+        {
+            if (CommandAddress.TypeOf(address) is CommandAddress.Preset or CommandAddress.Send or CommandAddress.VolumePot or CommandAddress.MuteSwitch)
+                QueueIconUpdate();
+        };
+        _coordinator.StateChanged += _ => QueueIconUpdate();
+        _settings.Changed += _ => QueueIconUpdate();
         AddTrayIcon();
 
         // 消息循环
@@ -92,17 +103,37 @@ internal sealed class TrayApplication : IDisposable
     }
     private static readonly List<IntPtr> _allocated = new();
 
-    private IntPtr LoadTrayIcon()
+    /// <summary>Called on any thread. Several changes in a row lead to one update.</summary>
+    private void QueueIconUpdate()
     {
-        // 优先尝试 exe 内嵌图标,否则用系统应用图标。
-        IntPtr h = Win32.LoadImage(Win32.GetModuleHandle(null), null, Win32.IMAGE_ICON, 0, 0, 0);
-        if (h == IntPtr.Zero)
-            h = Win32.LoadIcon(IntPtr.Zero, Win32.IDI_APPLICATION);
-        return h;
+        if (Interlocked.Exchange(ref _iconOutdated, 1) == 0 && !Win32.PostMessage(_hwnd, WmIconOutdated, IntPtr.Zero, IntPtr.Zero))
+            Volatile.Write(ref _iconOutdated, 0);
+    }
+
+    /// <summary>Draws the icon again if it has to look different, for example at another display scaling.</summary>
+    /// <returns>Whether the icon or its text has changed.</returns>
+    private bool RefreshIcon()
+    {
+        var settings = _settings.Current;
+        var state = _coordinator.GetSwitchStates().HasData ? _coordinator.GetStateSnapshot() : null;
+        var view = TrayIconView.Create(settings.TrayIcon, state, settings.Mode == WorkMode.FastConnection, Localization.TrayStrings.Language);
+        int size = Win32.GetTrayIconSize();
+        if (view == _iconView && size == _iconSize) return false;
+        if (_hIcon == IntPtr.Zero || size != _iconSize || view.Knob != _iconView?.Knob)
+        {
+            IntPtr old = _hIcon;
+            _hIcon = view.Knob is { } knob ? KnobIcon.Create(knob, size) : IntPtr.Zero;
+            if (_hIcon == IntPtr.Zero) _hIcon = Win32.LoadImage(Win32.GetModuleHandle(null), Win32.IDI_APPLICATION, Win32.IMAGE_ICON, size, size, 0);
+            if (_hIcon == IntPtr.Zero) _hIcon = Win32.CopyIcon(Win32.LoadIcon(IntPtr.Zero, Win32.IDI_APPLICATION));
+            if (old != IntPtr.Zero) Win32.DestroyIcon(old); // The taskbar has its own copy.
+        }
+        (_iconView, _iconSize) = (view, size);
+        return true;
     }
 
     private void AddTrayIcon()
     {
+        RefreshIcon();
         if (!_icon.Add())
         {
             Win32.SetTimer(_hwnd, RetryTimerId, RetryDelayMs, IntPtr.Zero);
@@ -134,7 +165,7 @@ internal sealed class TrayApplication : IDisposable
             uCallbackMessage = WmTrayCallback,
             hIcon = _hIcon,
         };
-        SetTipText(ref nid, Localization.TrayStrings.Get(Localization.TrayStrings.Key.AppTitle));
+        SetTipText(ref nid, _iconView?.Tip ?? "");
         return nid;
     }
 
@@ -161,6 +192,11 @@ internal sealed class TrayApplication : IDisposable
         {
             case WmTrayCallback:
                 HandleTrayCallback(wParam, lParam);
+                return IntPtr.Zero;
+
+            case WmIconOutdated:
+                Volatile.Write(ref _iconOutdated, 0); // First: a change from now on needs another message.
+                if (RefreshIcon()) _icon.Update();
                 return IntPtr.Zero;
 
             case Win32.WM_TIMER when wParam == RetryTimerId:
@@ -351,6 +387,8 @@ internal sealed class TrayApplication : IDisposable
     public void Dispose()
     {
         _icon.Remove();
+        if (_hIcon != IntPtr.Zero) Win32.DestroyIcon(_hIcon);
+        _hIcon = IntPtr.Zero;
         foreach (var p in _allocated)
             System.Runtime.InteropServices.Marshal.FreeHGlobal(p);
     }

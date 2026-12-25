@@ -58,7 +58,7 @@ public sealed partial class SimulationTests
         finally { Loc.SetCulture(original); }
     }
 
-    private static void AssertWheelScrollsTheSettingsNotTheLanguage()
+    private static void AssertWheelScrollsTheSettingsNotTheLists()
     {
         var original = Loc.Culture;
         try
@@ -68,25 +68,28 @@ public sealed partial class SimulationTests
             {
                 int saves = 0;
                 settings.SettingsSaved += _ => saves++;
-                var languages = (ComboBox)settings.FindName("Lang")!;
                 var fields = (ScrollViewer)settings.FindName("FieldsScroll")!;
-                Keyboard.Focus(languages); // The box only reacts to the wheel while it has the keyboard focus.
-                Assert.IsTrue(languages.IsKeyboardFocusWithin);
+                foreach (var (name, selected) in new[] { ("Lang", 1), ("TrayIcon", 0) })
+                {
+                    var list = (ComboBox)settings.FindName(name)!;
+                    Keyboard.Focus(list); // The box only reacts to the wheel while it has the keyboard focus.
+                    Assert.IsTrue(list.IsKeyboardFocusWithin);
 
-                Assert.IsTrue(Scroll(languages, -120));
-                Settle();
-                Assert.IsGreaterThan(0, fields.VerticalOffset, "The settings must scroll down.");
-                Assert.IsTrue(Scroll(languages, 120));
-                Assert.IsTrue(Scroll(languages, 120));
-                Settle();
-                Assert.AreEqual(0, fields.VerticalOffset);
-                Assert.AreEqual(1, languages.SelectedIndex, "The wheel must not pick another language.");
-                Assert.AreEqual("en-US", Loc.Culture.Name);
-                Assert.AreEqual(0, saves);
+                    Assert.IsTrue(Scroll(list, -120));
+                    Settle();
+                    Assert.IsGreaterThan(0, fields.VerticalOffset, "The settings must scroll down.");
+                    Assert.IsTrue(Scroll(list, 120));
+                    Assert.IsTrue(Scroll(list, 120));
+                    Settle();
+                    Assert.AreEqual(0, fields.VerticalOffset);
+                    Assert.AreEqual(selected, list.SelectedIndex, $"{name}: the wheel must not pick another entry.");
+                    Assert.AreEqual("en-US", Loc.Culture.Name);
+                    Assert.AreEqual(0, saves);
 
-                languages.IsDropDownOpen = true;
-                Assert.IsFalse(Scroll(languages, -120, previewOnly: true), "The open list must still scroll.");
-                languages.IsDropDownOpen = false;
+                    list.IsDropDownOpen = true;
+                    Assert.IsFalse(Scroll(list, -120, previewOnly: true), "The open list must still scroll.");
+                    list.IsDropDownOpen = false;
+                }
             });
         }
         finally { Loc.SetCulture(original); }
@@ -126,7 +129,7 @@ public sealed partial class SimulationTests
         Assert.AreEqual(scrolls, fields.ComputedVerticalScrollBarVisibility == Visibility.Visible, where);
         var content = (FrameworkElement)settings.Content;
         Assert.IsTrue(IsVisibleIn(content, (FrameworkElement)settings.FindName("CloseBtn")!), $"{where}: the OK button must be visible.");
-        foreach (string name in new[] { "OpenLog", "Reapply", "Enable48V", "ModeFast", "Lang" })
+        foreach (string name in new[] { "OpenLog", "Reapply", "Enable48V", "ModeFast", "TrayIcon", "Lang" })
         {
             var field = (FrameworkElement)settings.FindName(name)!;
             field.BringIntoView();

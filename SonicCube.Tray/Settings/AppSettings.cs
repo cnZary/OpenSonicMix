@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SonicCube.Shared.Ipc;
 
 namespace SonicCube.Tray.Settings;
 
@@ -26,6 +27,7 @@ public sealed class AppSettings
     [JsonPropertyName("startWithWindows")] public bool StartWithWindows { get; set; } = false;
     [JsonPropertyName("workMode")] public string WorkModeValue { get; set => field = value ?? "fastConnection"; } = "fastConnection";
     [JsonPropertyName("idleDisconnectSeconds")] public int IdleDisconnectSeconds { get; set; } = 60;
+    [JsonPropertyName("trayIcon")] public string TrayIconValue { get; set => field = value ?? TrayIconSource.Default.Name; } = TrayIconSource.Default.Name;
     [JsonPropertyName("startup")] public StartupSettings Startup { get; set => field = value ?? new(); } = new();
     [JsonPropertyName("panel")] public PanelSettings Panel { get; set => field = value ?? new(); } = new();
     [JsonPropertyName("logging")] public LoggingSettings Logging { get; set => field = value ?? new(); } = new();
@@ -37,6 +39,10 @@ public sealed class AppSettings
             ? WorkMode.FastConnection : WorkMode.LowResource;
         set => WorkModeValue = value == WorkMode.FastConnection ? "fastConnection" : "lowResource";
     }
+
+    /// <summary>What the tray icon shows. An unknown name in the file counts as the default.</summary>
+    [JsonIgnore]
+    public TrayIconSource TrayIcon => TrayIconSource.Find(TrayIconValue) ?? TrayIconSource.Default;
 
     /// <summary>Reads the name of a work mode. Unlike <see cref="Mode"/>, it does not take an unknown name for low-resource mode.</summary>
     public static bool TryParseMode(string? name, out WorkMode mode)

@@ -213,8 +213,40 @@ internal static unsafe partial class Win32
     [LibraryImport("user32.dll", EntryPoint = "LoadIconW")]
     public static partial IntPtr LoadIcon(IntPtr hInstance, IntPtr lpIconName);
 
-    [LibraryImport("user32.dll", EntryPoint = "LoadImageW", StringMarshalling = StringMarshalling.Utf16)]
-    public static partial IntPtr LoadImage(IntPtr hInstance, string? name, uint type, int cx, int cy, uint fuLoad);
+    /// <param name="name">The number of the icon in the resources of the program.</param>
+    [LibraryImport("user32.dll", EntryPoint = "LoadImageW")]
+    public static partial IntPtr LoadImage(IntPtr hInstance, IntPtr name, uint type, int cx, int cy, uint fuLoad);
+
+    [LibraryImport("user32.dll", EntryPoint = "CreateIconFromResourceEx")]
+    public static partial IntPtr CreateIconFromResourceEx(byte* bits, uint size, [MarshalAs(UnmanagedType.Bool)] bool isIcon, uint version, int cx, int cy, uint flags);
+
+    [LibraryImport("user32.dll", EntryPoint = "CopyIcon")]
+    public static partial IntPtr CopyIcon(IntPtr icon);
+
+    [LibraryImport("user32.dll", EntryPoint = "DestroyIcon")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool DestroyIcon(IntPtr icon);
+
+    [LibraryImport("user32.dll", EntryPoint = "FindWindowW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial IntPtr FindWindow(string className, string? windowName);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetDpiForWindow")]
+    private static partial uint GetDpiForWindow(IntPtr hWnd);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetDpiForSystem")]
+    private static partial uint GetDpiForSystem();
+
+    [LibraryImport("user32.dll", EntryPoint = "GetSystemMetricsForDpi")]
+    private static partial int GetSystemMetricsForDpi(int index, uint dpi);
+
+    /// <summary>The width and height in pixels of an icon in the notification area, which depends on the display scaling.</summary>
+    public static int GetTrayIconSize()
+    {
+        IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+        uint dpi = taskbar == IntPtr.Zero ? 0 : GetDpiForWindow(taskbar);
+        const int smallIconWidth = 49; // SM_CXSMICON
+        return Math.Max(16, GetSystemMetricsForDpi(smallIconWidth, dpi == 0 ? GetDpiForSystem() : dpi));
+    }
 
     [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial IntPtr GetModuleHandle(string? lpModuleName);
@@ -236,7 +268,7 @@ internal static unsafe partial class Win32
     [LibraryImport("user32.dll", EntryPoint = "RegisterWindowMessageW", StringMarshalling = StringMarshalling.Utf16)]
     public static partial uint RegisterWindowMessage(string lpString);
 
-    // 标准系统图标 ID
+    // 标准系统图标 ID. The compiler gives the program's own icon (ApplicationIcon) the same number.
     public static readonly IntPtr IDI_APPLICATION = (IntPtr)32512;
 
     public static IntPtr MakeLParam(int lo, int hi) => (IntPtr)((hi << 16) | (lo & 0xFFFF));

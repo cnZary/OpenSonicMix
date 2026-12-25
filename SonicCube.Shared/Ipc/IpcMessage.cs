@@ -45,6 +45,8 @@ public sealed class SettingsDto
     [JsonPropertyName("reapplyOnReconnect")] public bool? ReapplyOnReconnect { get; set; }
     [JsonPropertyName("phantomPowerConsent")] public bool? PhantomPowerConsent { get; set; }
     [JsonPropertyName("alwaysOnTop")] public bool? AlwaysOnTop { get; set; }
+    /// <summary>One of the names in <see cref="TrayIconSource"/>.</summary>
+    [JsonPropertyName("trayIcon")] public string? TrayIcon { get; set; }
 }
 
 /// <summary>设备全量状态快照(供 Panel 启动同步)。</summary>

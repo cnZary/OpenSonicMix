@@ -33,6 +33,12 @@ internal sealed class TrayIconKeeper(Func<uint, bool> notify)
         return true;
     }
 
+    /// <summary>Shows a changed icon or text. If there is no icon at the moment, the next <see cref="Add"/> uses the new one.</summary>
+    public void Update()
+    {
+        if (_mayExist && !_failed) notify(Win32.NIM_MODIFY);
+    }
+
     public void Remove()
     {
         if (!_mayExist) return;

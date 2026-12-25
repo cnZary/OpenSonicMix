@@ -33,6 +33,8 @@
     <Compile Include="..\SonicCube.Tray\Native\Win32.cs" Link="Tray\Win32.cs" />
     <Compile Include="..\SonicCube.Tray\TrayIconInput.cs" Link="Tray\TrayIconInput.cs" />
     <Compile Include="..\SonicCube.Tray\TrayIconKeeper.cs" Link="Tray\TrayIconKeeper.cs" />
+    <Compile Include="..\SonicCube.Tray\TrayIconView.cs" Link="Tray\TrayIconView.cs" />
+    <Compile Include="..\SonicCube.Tray\KnobIcon.cs" Link="Tray\KnobIcon.cs" />
     <Compile Include="..\SonicCube.Tray\PanelLauncher.cs" Link="Tray\PanelLauncher.cs" />
   </ItemGroup>
 

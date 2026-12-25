@@ -41,6 +41,7 @@ public partial class SettingsWindow : Window
         Lang.Items.Add(Loc.Get("LanguageAuto"));
         Lang.Items.Add("English");
         Lang.Items.Add("简体中文");
+        foreach (var source in TrayIconSource.All) TrayIcon.Items.Add(TextFor(source));
         LoadFrom(current);
         ApplyLocalization();
         Loc.LanguageChanged += ApplyLocalization;
@@ -67,13 +68,15 @@ public partial class SettingsWindow : Window
     private void WireEvents()
     {
         Lang.SelectionChanged += async (_, _) => await OnLanguageChangedAsync();
-        Lang.PreviewMouseWheel += (_, e) =>
-        {
-            if (Lang.IsDropDownOpen) return;
-            // The closed box would pick another language, and the settings would not scroll.
-            e.Handled = true;
-            FieldsScroll.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent });
-        };
+        TrayIcon.SelectionChanged += async (_, _) => await SaveAsync();
+        foreach (var box in new[] { Lang, TrayIcon })
+            box.PreviewMouseWheel += (_, e) =>
+            {
+                if (box.IsDropDownOpen) return;
+                // The closed box would pick another entry, and the settings would not scroll.
+                e.Handled = true;
+                FieldsScroll.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent });
+            };
         StartWithWindows.Checked += async (_, _) => await SaveAsync();
         StartWithWindows.Unchecked += async (_, _) => await SaveAsync();
         ModeLow.Checked += async (_, _) => await OnModeChangedAsync();
@@ -98,6 +101,7 @@ public partial class SettingsWindow : Window
     {
         _loading = true;
         Lang.SelectedIndex = s.Language switch { "en-US" => 1, "zh-CN" => 2, _ => 0 };
+        TrayIcon.SelectedIndex = TrayIconSource.All.ToList().IndexOf(TrayIconSource.Find(s.TrayIcon) ?? TrayIconSource.Default);
         StartWithWindows.IsChecked = s.StartWithWindows ?? false;
         bool fast = string.Equals(s.WorkMode ?? "fastConnection", "fastConnection", StringComparison.OrdinalIgnoreCase);
         ModeFast.IsChecked = fast;
@@ -230,6 +234,7 @@ public partial class SettingsWindow : Window
             EnableEFX = EnableEFX.IsChecked,
             ReapplyOnReconnect = Reapply.IsChecked,
             AlwaysOnTop = AlwaysOnTop.IsChecked,
+            TrayIcon = TrayIconSource.All[TrayIcon.SelectedIndex].Name,
             PhantomPowerConsent = _client is null || Enable48V.IsChecked != true
                 ? false
                 : (_phantomConsentGrantedThisSession || (_settings.PhantomPowerConsent ?? false)),
@@ -323,6 +328,7 @@ public partial class SettingsWindow : Window
         GReconnect.Header = Loc.Get("DeviceReconnect");
         GOther.Header = Loc.Get("Other");
         LLanguage.Text = Loc.Get("Language");
+        LTrayIcon.Text = Loc.Get("TrayIcon");
         LMidiWorkMode.Text = Loc.Get("MidiWorkMode");
         LLogDir.Text = Loc.Get("LogDir");
         StartWithWindows.Content = Loc.Get("StartWithWindows");
@@ -336,19 +342,30 @@ public partial class SettingsWindow : Window
         OpenLog.Content = Loc.Get("Open");
         RetryBtn.Content = Loc.Get("Retry");
         OpenLog.ToolTip = _client is null ? Loc.Get("Simulated") : null;
-        if (Lang.Items.Count > 0) UpdateAutoLanguageItem();
+        ReplaceItems(Lang, [Loc.Get("LanguageAuto")]);
+        ReplaceItems(TrayIcon, [.. TrayIconSource.All.Select(TextFor)]);
     }
 
-    /// <summary>Replacing the selected item clears the ComboBox selection, so restore it without triggering a save.</summary>
-    private void UpdateAutoLanguageItem()
+    private static string TextFor(TrayIconSource source)
     {
-        int selected = Lang.SelectedIndex;
+        if (source == TrayIconSource.Fixed) return Loc.Get("TrayIconFixed");
+        string channel = Loc.Get(source.Channel switch { 0 => "ChMic1", 1 => "ChLineInst2", 2 => "ChUsbPlayback", _ => "ChOtgPlayback" });
+        return $"{channel} - {Loc.Get(source.IsSend ? "Send" : "Volume")}";
+    }
+
+    /// <summary>
+    /// Replaces the first entries. Doing that to the selected one clears the ComboBox selection, so restore it
+    /// without triggering a save.
+    /// </summary>
+    private void ReplaceItems(System.Windows.Controls.ComboBox box, string[] texts)
+    {
+        int selected = box.SelectedIndex;
         bool wasLoading = _loading;
         _loading = true;
         try
         {
-            Lang.Items[0] = Loc.Get("LanguageAuto");
-            Lang.SelectedIndex = selected;
+            for (int i = 0; i < texts.Length; i++) box.Items[i] = texts[i];
+            box.SelectedIndex = selected;
         }
         finally { _loading = wasLoading; }
     }

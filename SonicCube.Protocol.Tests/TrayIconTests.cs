@@ -63,7 +63,7 @@ public sealed class TrayIconTests
     private sealed class FakeTaskbar
     {
         public bool HasIcon, Refuses, AnswersTooLate, KnowsVersion4 = true;
-        public int Failures;
+        public int Failures, Updates;
 
         public bool Notify(uint message)
         {
@@ -73,6 +73,10 @@ public sealed class TrayIconTests
                 case Win32.NIM_ADD: done &= !HasIcon; HasIcon |= done; break;
                 case Win32.NIM_DELETE: done &= HasIcon; HasIcon &= !done; break;
                 case Win32.NIM_SETVERSION: done &= HasIcon && KnowsVersion4; break;
+                case Win32.NIM_MODIFY:
+                    Assert.IsTrue(HasIcon, "Only an icon that is there can be changed.");
+                    Updates++;
+                    break;
                 default: Assert.Fail($"Unexpected message {message}."); break;
             }
             if (AnswersTooLate) done = false;
@@ -115,6 +119,25 @@ public sealed class TrayIconTests
         Assert.IsTrue(taskbar.HasIcon);
         icon.Remove();
         Assert.IsFalse(taskbar.HasIcon);
+    }
+
+    [TestMethod]
+    public void ChangedIcon_IsShownOnlyWhileThereIsOne()
+    {
+        var taskbar = new FakeTaskbar { Refuses = true };
+        var icon = new TrayIconKeeper(taskbar.Notify);
+        icon.Update();
+        Assert.IsFalse(icon.Add());
+        icon.Update();
+        Assert.AreEqual(0, taskbar.Updates);
+        taskbar.Refuses = false;
+        Assert.IsTrue(icon.Add());
+        icon.Update();
+        icon.Update();
+        Assert.AreEqual(2, taskbar.Updates);
+        icon.Remove();
+        icon.Update();
+        Assert.AreEqual(2, taskbar.Updates);
     }
 
     [TestMethod]

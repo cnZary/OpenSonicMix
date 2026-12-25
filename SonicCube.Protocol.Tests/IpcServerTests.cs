@@ -29,6 +29,7 @@ public sealed class IpcServerTests
     [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"language":"en-us"}}""", "bad_settings")]
     [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"idleDisconnectSeconds":4}}""", "bad_settings")]
     [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"idleDisconnectSeconds":86401}}""", "bad_settings")]
+    [DataRow("""{"type":"update_settings","settings":{"alwaysOnTop":true,"trayIcon":"mic2Send"}}""", "bad_settings")]
     [DataRow("""{"type":"update_settings"}""", "bad_settings")]
     [DataRow("""{"type":"reset_module","module":5}""", "bad_param")] // CAB: the device has it, but there are no defaults for it.
     [DataRow("""{"type":"reset_module","module":6}""", "bad_param")]
@@ -91,6 +92,12 @@ public sealed class IpcServerTests
         {
             await AcceptedAsync($$$"""{"type":"update_settings","settings":{"idleDisconnectSeconds":{{{seconds}}}}}""");
             Assert.AreEqual(seconds, rig.Settings.Current.IdleDisconnectSeconds);
+        }
+        foreach (var source in TrayIconSource.All)
+        {
+            await AcceptedAsync($$$"""{"type":"update_settings","settings":{"trayIcon":"{{{source.Name}}}"}}""");
+            Assert.AreEqual(source, rig.Settings.Current.TrayIcon);
+            Assert.AreEqual(source.Name, (await panel.SendAsync("""{"type":"get_settings"}""")).Settings!.TrayIcon);
         }
         Assert.AreEqual(WorkMode.LowResource, rig.Settings.Current.Mode, "A field that is not sent stays as it is.");
 

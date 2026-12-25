@@ -46,6 +46,8 @@
   <data name="General" xml:space="preserve"><value>常规</value></data>
   <data name="Language" xml:space="preserve"><value>语言</value></data>
   <data name="LanguageAuto" xml:space="preserve"><value>自动</value></data>
+  <data name="TrayIcon" xml:space="preserve"><value>托盘图标显示</value></data>
+  <data name="TrayIconFixed" xml:space="preserve"><value>固定图标</value></data>
   <data name="StartWithWindows" xml:space="preserve"><value>开机自动启动</value></data>
   <data name="Connection" xml:space="preserve"><value>连接</value></data>
   <data name="MidiWorkMode" xml:space="preserve"><value>MIDI 工作模式</value></data>

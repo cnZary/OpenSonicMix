@@ -35,7 +35,22 @@ public sealed partial class SimulationTests
             Assert.IsTrue(saved.AlwaysOnTop);
             Assert.IsTrue(owner.Topmost);
 
+            var trayIcon = (ComboBox)settings.FindName("TrayIcon")!;
+            Assert.AreEqual("MIC 1 - Send", trayIcon.SelectedItem, "The default, because the settings come without a value.");
+            Assert.AreEqual("mic1Send", saved.TrayIcon);
+            CollectionAssert.AllItemsAreUnique(trayIcon.Items);
+            foreach (var source in TrayIconSource.All)
+            {
+                trayIcon.SelectedIndex = TrayIconSource.All.ToList().IndexOf(source);
+                Assert.AreEqual(source.Name, saved.TrayIcon);
+            }
+            trayIcon.SelectedIndex = 3;
+            Assert.AreEqual("LINE/INST 2 - Volume", trayIcon.SelectedItem);
+            Assert.AreEqual("line2Volume", saved.TrayIcon);
+
             ((ComboBox)settings.FindName("Lang")!).SelectedIndex = 2;
+            Assert.AreEqual("LINE/INST 2 - 音量", trayIcon.SelectedItem, "The entries are translated, and the choice stays.");
+            Assert.AreEqual("line2Volume", saved.TrayIcon);
             Assert.AreEqual("zh-CN", saved.Language);
             Assert.AreEqual("zh-CN", Loc.Culture.Name);
             Assert.AreEqual(Loc.Get("Settings"), settings.Title);
@@ -61,6 +76,7 @@ public sealed partial class SimulationTests
             try
             {
                 Assert.AreEqual(2, ((ComboBox)reopened.FindName("Lang")!).SelectedIndex);
+                Assert.AreEqual(3, ((ComboBox)reopened.FindName("TrayIcon")!).SelectedIndex);
                 Assert.IsTrue(((CheckBox)reopened.FindName("AlwaysOnTop")!).IsChecked);
                 Assert.IsTrue(((CheckBox)reopened.FindName("StartWithWindows")!).IsChecked);
                 Assert.IsTrue(((RadioButton)reopened.FindName("ModeLow")!).IsChecked);

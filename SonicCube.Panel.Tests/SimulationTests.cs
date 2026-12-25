@@ -269,7 +269,7 @@ public sealed partial class SimulationTests
             AssertWindowOpensInsideTheScreen();
             AssertWindowFitsSmallScreens();
             AssertSettingsFitSmallScreens();
-            AssertWheelScrollsTheSettingsNotTheLanguage();
+            AssertWheelScrollsTheSettingsNotTheLists();
         }
         finally { StopSimulationTimer(window); }
     }
