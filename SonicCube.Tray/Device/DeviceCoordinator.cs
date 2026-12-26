@@ -200,12 +200,16 @@ public sealed class DeviceCoordinator
     /// 请求建立连接并完成握手(若已连接则直接成功)。幂等,不并发。
     /// An existing connection that no longer works is replaced.
     /// </summary>
-    public Task<CommandResult> EnsureConnectedAsync(ActionSource source, TimeSpan? timeout = null)
+    /// <param name="readAgain">
+    /// Also reads all values from the device if it was connected already, as a new connection does. It does not
+    /// report everything that is changed on the device itself.
+    /// </param>
+    public Task<CommandResult> EnsureConnectedAsync(ActionSource source, TimeSpan? timeout = null, bool readAgain = false)
     {
         long requestedAt = Stopwatch.GetTimestamp();
         return EnqueueAndWaitAsync(async ct =>
         {
-            if (IsConnected && _session is { } session && await IsWorkingAsync(session, ct).ConfigureAwait(false))
+            if (IsConnected && _session is { } session && await IsWorkingAsync(session, readAgain, ct).ConfigureAwait(false))
                 return CommandResult.Ok();
             return await ConnectCoreAsync(source, requestedAt, ct).ConfigureAwait(false);
         }, timeout);
@@ -222,12 +226,14 @@ public sealed class DeviceCoordinator
     /// Checks a connection that has gone quiet and closes it if it is dead. When the device drops out and returns
     /// between two looks at the port list, the ports seem unchanged, but the handles opened before never work again.
     /// </summary>
-    private async Task<bool> IsWorkingAsync(DeviceSession session, CancellationToken ct)
+    /// <param name="readAll">Asks the device for all of its values in any case.</param>
+    private async Task<bool> IsWorkingAsync(DeviceSession session, bool readAll, CancellationToken ct)
     {
-        if (session.QuietFor < QuietLimit) return true;
+        if (!readAll && session.QuietFor < QuietLimit) return true;
         long started = Stopwatch.GetTimestamp();
         try
         {
+            if (readAll) await session.RequestAsync(CommandAddress.Preset, ct).ConfigureAwait(false);
             await session.RequestAsync(CommandAddress.Global, ct).ConfigureAwait(false);
             return true;
         }

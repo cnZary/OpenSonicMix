@@ -526,7 +526,8 @@ public sealed class WorkModeManager
         _coordinator.PanelOpen = true;
         CancelIdle();
         // 确保连接以便 Panel 同步(作为独立 op,不在工作线程内嵌套入队)。
-        _ = _coordinator.EnsureConnectedAsync(ActionSource.ManualPanel, TimeSpan.FromSeconds(10));
+        // The values from an earlier connection may be hours old by now.
+        _ = _coordinator.EnsureConnectedAsync(ActionSource.ManualPanel, TimeSpan.FromSeconds(10), readAgain: true);
         // The device may not be plugged in yet. In fast mode the monitor loop looks for it.
         if (CurrentMode == WorkMode.LowResource) StartPanelReconnect();
     }

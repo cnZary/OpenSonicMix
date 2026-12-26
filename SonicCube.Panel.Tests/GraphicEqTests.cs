@@ -39,6 +39,29 @@ public sealed class GraphicEqTests
         Assert.IsGreaterThan(20.0, Field<StreamGeometry>(eq, "_fillGeometry").Bounds.Height);
     }
 
+    /// <summary>The widths in octaves at half the height, measured on the official app's formula. A step is one pixel.</summary>
+    [TestMethod]
+    [DataRow(0.3, 3.67)]
+    [DataRow(0.7, 1.91)]
+    [DataRow(2.0, 0.71)]
+    [DataRow(10.0, 0.14)]
+    public void Curve_PeakGetsNarrowerWithAHigherQ(double q, double expectedOctaves)
+    {
+        const double width = 480, height = 200;
+        var eq = new GraphicEqControl();
+        foreach (int other in new[] { 0, 2 }) eq.SetPoint(other, 100, 0);
+        eq.SetPoint(1, 1000, 12);
+        eq.SetQ(q);
+        Invoke(eq, "EnsureCurveCache", width, height);
+        var figure = PathGeometry.CreateFromGeometry(Field<StreamGeometry>(eq, "_strokeGeometry")).Figures.Single();
+        var points = figure.Segments.Cast<PolyLineSegment>().SelectMany(s => s.Points).ToArray();
+        double PeakY(double gain) => Protocol.Models.ValueMapping.EqGainToNorm(gain) * height;
+        Assert.AreEqual(PeakY(12), points.Min(p => p.Y), 0.6, "Even a narrow peak reaches its full height.");
+        var above = points.Where(p => p.Y <= PeakY(6)).ToArray();
+        double Octaves(double pixels) => pixels / (width * 0.92) * Math.Log2(1000);
+        Assert.AreEqual(expectedOctaves, Octaves(above[^1].X - above[0].X), Octaves(2));
+    }
+
     [TestMethod]
     [DataRow("capture")]
     [DataRow("disabled")]

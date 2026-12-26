@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Input;
@@ -46,6 +47,10 @@ public sealed class VolumeFaderControl : FrameworkElement
     private double _pendingDb = double.NaN;
     private double _authoritativeDb = MinDb;
     private System.Windows.Threading.DispatcherTimer? _sendTimer;
+    private static readonly TimeSpan SendInterval = TimeSpan.FromMilliseconds(50);
+    private double _grabOffset; // how far below the middle of the cap it is being held
+    private double _clickedY = double.NaN; // where the track was clicked, until the mouse moves away from there
+    private WheelSteps _wheel;
 
     private static void OnDbChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
@@ -89,6 +94,7 @@ public sealed class VolumeFaderControl : FrameworkElement
     private void CancelDrag()
     {
         _dragging = false;
+        _clickedY = double.NaN;
         _sendTimer?.Stop();
         _pendingDb = double.NaN;
         if (IsMouseCaptured) ReleaseMouseCapture();
@@ -104,6 +110,7 @@ public sealed class VolumeFaderControl : FrameworkElement
 
     private double TrackTop => 7;
     private double TrackHeight => Math.Max(10, ActualHeight - 14);
+    private const double CapHeight = 14;
 
     private double DbToY(double db)
     {
@@ -133,7 +140,7 @@ public sealed class VolumeFaderControl : FrameworkElement
         }
         _dragging = true;
         CaptureMouse();
-        UpdateFromY(e.GetPosition(this).Y);
+        Grab(e.GetPosition(this).Y);
         InvalidateVisual();
         e.Handled = true;
     }
@@ -150,7 +157,7 @@ public sealed class VolumeFaderControl : FrameworkElement
         if (!_dragging) return;
         _dragging = false;
         ReleaseMouseCapture();
-        FlushPending();
+        if (double.IsNaN(_clickedY)) FlushPending(); // A click has its own delay, see Grab.
         InvalidateVisual();
         e.Handled = true;
     }
@@ -158,7 +165,9 @@ public sealed class VolumeFaderControl : FrameworkElement
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        double nd = Math.Clamp(Db + (e.Delta > 0 ? 1 : -1), MinDb, MaxDb);
+        int steps = _wheel.Add(e.Delta);
+        if (steps == 0) { e.Handled = true; return; }
+        double nd = Math.Clamp(Db + steps, MinDb, MaxDb);
         SetDbInternal(nd);
         QueueSend(nd);
         FlushPending();
@@ -200,22 +209,50 @@ public sealed class VolumeFaderControl : FrameworkElement
         }
     }
 
+    /// <summary>
+    /// Takes hold of the cap where the mouse is, which does not change the volume. A click on the track moves the cap
+    /// there, but is only sent once it cannot be the first half of a double-click anymore: that one means 0 dB, and
+    /// the clicked position could be a lot louder.
+    /// </summary>
+    private void Grab(double y)
+    {
+        _clickedY = double.NaN;
+        _grabOffset = y - DbToY(Db);
+        if (Math.Abs(_grabOffset) <= CapHeight / 2) return;
+        _grabOffset = 0;
+        _clickedY = y;
+        double nd = Math.Clamp(YToDb(y), MinDb, MaxDb);
+        SetDbInternal(nd);
+        SendAfter(TimeSpan.FromMilliseconds(GetDoubleClickTime()), nd);
+    }
+
     private void UpdateFromY(double y)
     {
-        double nd = Math.Clamp(YToDb(y), MinDb, MaxDb);
+        if (Math.Abs(y - _clickedY) < SystemParameters.MinimumVerticalDragDistance) return; // The hand is not that steady.
+        _clickedY = double.NaN;
+        double nd = Math.Clamp(YToDb(y - _grabOffset), MinDb, MaxDb);
         if (Math.Abs(nd - Db) < 0.05) return;
         SetDbInternal(nd);
         QueueSend(nd);
     }
 
-    private void QueueSend(double db)
+    private void QueueSend(double db) => SendAfter(SendInterval, db);
+
+    private void SendAfter(TimeSpan delay, double db)
     {
         _pendingDb = db;
-        _sendTimer ??= new System.Windows.Threading.DispatcherTimer(
-            TimeSpan.FromMilliseconds(50), System.Windows.Threading.DispatcherPriority.Normal,
-            (_, _) => FlushPending(), Dispatcher);
-        if (!_sendTimer.IsEnabled) _sendTimer.Start();
+        if (_sendTimer is null)
+        {
+            _sendTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal, Dispatcher);
+            _sendTimer.Tick += (_, _) => FlushPending();
+        }
+        else if (_sendTimer.IsEnabled && _sendTimer.Interval == SendInterval) return; // More movements must not hold it up.
+        _sendTimer.Interval = delay;
+        _sendTimer.Start();
     }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     private void FlushPending()
     {
@@ -337,7 +374,7 @@ public sealed class VolumeFaderControl : FrameworkElement
         }
 
         // 4. 中性推子帽 (28×14)，保留一条清晰抓线。
-        var thumb = new Rect(cx - 14, thumbY - 7, 28, 14);
+        var thumb = new Rect(cx - 14, thumbY - CapHeight / 2, 28, CapHeight);
         dc.DrawRoundedRectangle(active && IsEnabled ? _thumbFillHover : _thumbFill,
             IsKeyboardFocused && IsEnabled ? _focusPen : _thumbBorderPen, thumb, 3, 3);
 

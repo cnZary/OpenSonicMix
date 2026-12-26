@@ -14,6 +14,7 @@ public sealed class PanSliderControl : FrameworkElement
 {
     public PanSliderControl()
     {
+        _dragThrottle = new DragThrottle(Dispatcher, Send);
         Height = 32;
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
@@ -59,7 +60,21 @@ public sealed class PanSliderControl : FrameworkElement
     // True from sending a value until the write is answered. Snapshots taken in between can still carry
     // the old value, however long the device needs. The local preview applies writes immediately.
     private bool _awaitingAnswer;
-    private void HoldUntilAnswered() => _awaitingAnswer = !StateSynchronization.IsLocal(this);
+    private double _sentValue;
+    private void HoldUntilAnswered()
+    {
+        _sentValue = Value;
+        _awaitingAnswer = !StateSynchronization.IsLocal(this);
+    }
+
+    private readonly DragThrottle _dragThrottle;
+    private WheelSteps _wheel;
+
+    private void Send()
+    {
+        HoldUntilAnswered();
+        ValueCommitted?.Invoke(Value);
+    }
 
     /// <summary>The latest write was answered, so show the device's value whether it succeeded or not.</summary>
     public void CompletePendingWrite()
@@ -70,10 +85,11 @@ public sealed class PanSliderControl : FrameworkElement
 
     private void CancelDrag()
     {
+        _dragThrottle.Cancel();
+        _awaitingAnswer &= _dragging; // What the drag has already sent still counts, so keep showing it.
         _dragging = false;
-        _awaitingAnswer = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
-        SetValueInternal(_synchronizedValue);
+        SetValueInternal(_awaitingAnswer ? _sentValue : _synchronizedValue);
         InvalidateVisual();
     }
 
@@ -159,6 +175,7 @@ public sealed class PanSliderControl : FrameworkElement
         if (Math.Abs(nv - Value) < 0.5) return;
         SetValueInternal(nv);
         ValueChanging?.Invoke(nv);
+        _dragThrottle.Queue();
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -167,9 +184,9 @@ public sealed class PanSliderControl : FrameworkElement
         if (!_dragging) return;
         _dragging = false;
         ReleaseMouseCapture();
-        HoldUntilAnswered();
+        _dragThrottle.Cancel(); // The last value is sent right away.
         InvalidateVisual();
-        ValueCommitted?.Invoke(Value);
+        Send();
         e.Handled = true;
     }
 
@@ -177,7 +194,9 @@ public sealed class PanSliderControl : FrameworkElement
     {
         base.OnMouseWheel(e);
         if (!IsEnabled) return;
-        double nv = Math.Clamp(Value + (e.Delta > 0 ? 1 : -1), -50, 50);
+        int steps = _wheel.Add(e.Delta);
+        if (steps == 0) { e.Handled = true; return; }
+        double nv = Math.Clamp(Value + steps, -50, 50);
         SetValueInternal(nv);
         HoldUntilAnswered();
         ValueCommitted?.Invoke(nv);

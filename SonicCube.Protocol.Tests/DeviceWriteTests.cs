@@ -761,6 +761,28 @@ public sealed class DeviceWriteTests
         Assert.AreEqual(0, rig.Device.Efx + rig.Device.Phantom48V, "This mode has no reconnect actions.");
     }
 
+    /// <summary>The device does not report everything that is changed on it, so an old connection can hold old values.</summary>
+    [TestMethod]
+    [DataRow(WorkMode.FastConnection)]
+    [DataRow(WorkMode.LowResource)]
+    public async Task PanelOpened_ReadsEverythingFromTheDeviceAgain(WorkMode mode)
+    {
+        using var rig = new Rig(mode);
+        await rig.StartAsync();
+        for (int visit = 1; visit <= 2; visit++)
+        {
+            float send = 0.3f + visit / 10f;
+            rig.Device.Send0 = send;
+            rig.Device.Monitor = visit % 2;
+            Assert.AreNotEqual(send, rig.Coordinator.GetStateSnapshot().Send[0], "The device has not reported it.");
+            rig.Manager.NotifyPanelOpened();
+            await rig.WaitForAsync(() => rig.Coordinator.GetStateSnapshot() is var state && state.Send[0] == send && state.Monitor == visit % 2,
+                $"the values of visit {visit}");
+            rig.Manager.NotifyPanelClosed();
+        }
+        Assert.AreEqual(1, rig.Coordinator.ConnectEpoch, "This does not need another connection.");
+    }
+
     /// <summary>A mode change or a lost connection can find the Panel open just before it is closed, and start to look for the device just after.</summary>
     [TestMethod]
     public async Task PanelClosedJustBeforeTheSearchStarts_LowResourceModeDoesNotLookForTheDevice()
@@ -1154,7 +1176,7 @@ public sealed class DeviceWriteTests
         public int Efx { get => Volatile.Read(ref _global[2]); set => Volatile.Write(ref _global[2], (byte)value); }
         public int Phantom48V { get => Volatile.Read(ref _global[1]); set => Volatile.Write(ref _global[1], (byte)value); }
         public int Monitor { get => Volatile.Read(ref _global[4]); set => Volatile.Write(ref _global[4], (byte)value); }
-        public float Send0 => BitConverter.ToSingle(_preset, SendOffset);
+        public float Send0 { get => BitConverter.ToSingle(_preset, SendOffset); set => BitConverter.TryWriteBytes(_preset.AsSpan(SendOffset), value); }
         public float Phase(int channel) => BitConverter.ToSingle(_preset, PhaseOffset + channel * 4);
         public int Mono => _preset[MonoOffset];
         public float FxParameter(int module, int index) => BitConverter.ToSingle(_preset, FxOffset + (module * PresetState.ParamsPerModule + index) * 4);

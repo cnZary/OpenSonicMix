@@ -66,6 +66,22 @@ public static class ValueMapping
         return Math.Clamp(norm, 0.0, 1.0);
     }
 
+    /// <summary>The Q of the two outer points. It cannot be changed, and the official app draws them with this value.</summary>
+    public const double EqOuterQ = 0.71;
+    private const double EqSampleRate = 44100;
+
+    /// <summary>
+    /// How much one point of the Global EQ raises or lowers a frequency, in dB. Like in the official app, each of them
+    /// is a digital peak filter: the higher its Q, the narrower the peak.
+    /// </summary>
+    public static double EqPointGain(double freq, double pointFreq, double pointGain, double q)
+    {
+        double amplitude = Math.Pow(10, pointGain / 40);
+        double x = Math.Tan(Math.PI * freq / EqSampleRate) / Math.Tan(Math.PI * pointFreq / EqSampleRate);
+        double away = (1 - x * x) * (1 - x * x), above = x * amplitude / q, below = x / (amplitude * q);
+        return 10 * Math.Log10((away + above * above) / (away + below * below));
+    }
+
     /// <summary>Global EQ Volume:协议 = UI + 50(UI -50~+50 ↔ 协议 0~100)。</summary>
     public static float GlobalEqVolToProtocol(double uiValue) => (float)(uiValue + 50.0);
     public static double GlobalEqVolToUi(float protocolValue) => protocolValue - 50.0;

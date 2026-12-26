@@ -8,7 +8,7 @@ using System.Windows.Media;
 namespace SonicCube.Panel.Controls;
 
 /// <summary>
-/// 参数旋钮(自绘,Fluent 2 风格)。拖拽步进 = 0.01×(max-min),取整到 step;滚轮 ±step;
+/// 参数旋钮(自绘,Fluent 2 风格)。拖拽步进 = 0.01×(max-min),取整到 step,拖动中合并节流发送;滚轮 ±step;
 /// Alt+单击或双击回默认值;点击数值区域可键盘输入(clamp 到 min/max)。
 /// 值直发协议原值,无额外换算(换算在调用方)。
 /// </summary>
@@ -21,6 +21,7 @@ public sealed class KnobControl : FrameworkElement
 
     public KnobControl()
     {
+        _dragThrottle = new DragThrottle(Dispatcher, Send);
         Width = 76; Height = 100;
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
@@ -106,7 +107,21 @@ public sealed class KnobControl : FrameworkElement
     // True from sending a value until the write is answered. Snapshots taken in between can still carry
     // the old value, however long the device needs. The local preview applies writes immediately.
     private bool _awaitingAnswer;
-    private void HoldUntilAnswered() => _awaitingAnswer = !StateSynchronization.IsLocal(this);
+    private double _sentValue;
+    private void HoldUntilAnswered()
+    {
+        _sentValue = Value;
+        _awaitingAnswer = !StateSynchronization.IsLocal(this);
+    }
+
+    private readonly DragThrottle _dragThrottle;
+    private WheelSteps _wheel;
+
+    private void Send()
+    {
+        HoldUntilAnswered();
+        ValueCommitted?.Invoke(Value);
+    }
 
     /// <summary>The latest write was answered, so show the device's value whether it succeeded or not.</summary>
     public void CompletePendingWrite()
@@ -118,10 +133,11 @@ public sealed class KnobControl : FrameworkElement
     private void CancelDrag()
     {
         _editor.Visibility = Visibility.Collapsed;
+        _dragThrottle.Cancel();
+        _awaitingAnswer &= _dragging; // What the drag has already sent still counts, so keep showing it.
         _dragging = false;
-        _awaitingAnswer = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
-        SetValueInternal(_synchronizedValue);
+        SetValueInternal(_awaitingAnswer ? _sentValue : _synchronizedValue);
         InvalidateVisual();
     }
 
@@ -189,6 +205,7 @@ public sealed class KnobControl : FrameworkElement
         if (Math.Abs(nv - Value) < 1e-9) return;
         SetValueInternal(nv);
         ValueChanging?.Invoke(nv);
+        _dragThrottle.Queue();
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -197,16 +214,18 @@ public sealed class KnobControl : FrameworkElement
         if (!_dragging) return;
         _dragging = false;
         ReleaseMouseCapture();
-        HoldUntilAnswered();
+        _dragThrottle.Cancel(); // The last value is sent right away.
         InvalidateVisual();
-        ValueCommitted?.Invoke(Value);
+        Send();
         e.Handled = true;
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        double nv = Snap(Math.Clamp(Value + (e.Delta > 0 ? Step : -Step), Minimum, Maximum));
+        int steps = _wheel.Add(e.Delta);
+        if (steps == 0) { e.Handled = true; return; }
+        double nv = Snap(Math.Clamp(Value + steps * Step, Minimum, Maximum));
         if (Math.Abs(nv - Value) < 1e-9) return;
         SetValueInternal(nv);
         HoldUntilAnswered();

@@ -45,6 +45,7 @@ public sealed class GraphicEqControl : FrameworkElement
     private readonly double?[] _pending = new double?[7];
     private int _dragIndex = -1;
     private int _hoverIndex = -1;
+    private WheelSteps _wheel;
 
     public void SetPoint(int i, double freq, double gain)
     {
@@ -263,8 +264,10 @@ public sealed class GraphicEqControl : FrameworkElement
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
+        int steps = _wheel.Add(e.Delta);
+        if (steps == 0) { e.Handled = true; return; }
         // 峰点 Q 立即发送
-        double nq = Math.Clamp(_q + (e.Delta > 0 ? 0.05 : -0.05), 0.1, 10);
+        double nq = Math.Clamp(_q + steps * 0.05, 0.1, 10);
         if (Math.Abs(nq - _q) < 1e-6) return;
         _q = nq;
         _curveDirty = true;
@@ -349,7 +352,7 @@ public sealed class GraphicEqControl : FrameworkElement
         using (var sCtx = strokeGeo.Open())
         using (var fCtx = fillGeo.Open())
         {
-            int steps = Math.Max(16, (int)(w / 2.5));
+            int steps = Math.Max(16, (int)w); // At a high Q, a peak is only a few pixels wide.
             fCtx.BeginFigure(new Point(0, zeroY), true, true);
             for (int s = 0; s <= steps; s++)
             {
@@ -357,10 +360,7 @@ public sealed class GraphicEqControl : FrameworkElement
                 double freq = ValueMapping.EqPixelToFreq(x, w);
                 double total = 0;
                 for (int i = 0; i < 3; i++)
-                {
-                    double sharp = 6.0 / Math.Max(0.2, i == 1 ? _q : 0.9);
-                    total += _gain[i] * Math.Exp(-Math.Pow(Math.Log(freq / _freq[i], 2), 2) * sharp);
-                }
+                    total += ValueMapping.EqPointGain(freq, _freq[i], _gain[i], i == 1 ? _q : ValueMapping.EqOuterQ);
                 double y = ValueMapping.EqGainToNorm(Math.Clamp(total, -20, 20)) * h;
                 var pt = new Point(x, y);
                 if (s == 0) sCtx.BeginFigure(pt, false, false);

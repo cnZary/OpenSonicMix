@@ -196,11 +196,26 @@ public sealed class IpcServerTests
     [DataRow(196627u, CommandAddress.SysCommandJump)]
     public void AddressesInTheRequests_AreTheIntendedOnes(uint written, uint intended) => Assert.AreEqual(intended, written);
 
+    [TestMethod]
+    public async Task ReopenedPanel_ShowsWhatWasChangedOnTheDevice()
+    {
+        await using var panel = await PanelConnection.OpenAsync();
+        Assert.IsTrue((await panel.SendAsync("""{"type":"subscribe"}""")).Success);
+        await panel.Rig.WaitForAsync(() => panel.State is not null, "the first state");
+        panel.Rig.Device.Send0 = 0.8f; // The device does not report this.
+        await panel.ReconnectAsync();
+        Assert.IsTrue((await panel.SendAsync("""{"type":"subscribe"}""")).Success);
+        await panel.Rig.WaitForAsync(() => panel.State!.Send[0] == 0.8f, "the new value");
+        Assert.IsTrue(panel.State!.Connected);
+        Assert.AreEqual(1, panel.Rig.Coordinator.ConnectEpoch);
+    }
+
     private sealed class PanelConnection : IAsyncDisposable
     {
         private readonly ConcurrentDictionary<string, TaskCompletionSource<IpcMessage>> _replies = new();
         private readonly IpcServer _server;
         private SettingsDto? _broadcast;
+        private volatile DeviceStateDto? _state;
         private PipeConnection _pipe;
         private readonly string _name;
         private int _requests;
@@ -218,6 +233,7 @@ public sealed class IpcServerTests
         {
             _pipe.MessageReceived += msg =>
             {
+                if (msg.State is { } state) _state = state;
                 if (msg.RequestId is { } id) _replies[id].TrySetResult(msg);
                 else if (msg.Settings is { } settings) _broadcast = settings;
             };
@@ -226,6 +242,9 @@ public sealed class IpcServerTests
 
         /// <summary>The settings that the Tray sent by itself since the last call.</summary>
         public SettingsDto? TakeBroadcast() => Interlocked.Exchange(ref _broadcast, null);
+
+        /// <summary>What the Tray has sent most recently about the device.</summary>
+        public DeviceStateDto? State => _state;
 
         public bool IsConnectedInTray => Rig.Coordinator.PanelOpen;
 

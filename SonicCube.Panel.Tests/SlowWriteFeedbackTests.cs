@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using SonicCube.Panel.Controls;
 using SonicCube.Panel.Ipc;
@@ -93,6 +94,68 @@ public sealed partial class SimulationTests
             ShowUnrelatedChange(window, tray);
             var reconnected = Values();
             for (int i = 0; i < controls.Length; i++) Assert.AreNotEqual(before[i], reconnected[i], controls[i].Name);
+        }
+        finally
+        {
+            SuppressShutdown(window);
+            SynchronizationContext.SetSynchronizationContext(originalContext);
+        }
+    }
+
+    private static void AssertDragsAreHeardBeforeTheRelease()
+    {
+        var originalContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        string name = "soniccube-test-" + Guid.NewGuid().ToString("N");
+        using var client = new TrayClient(name);
+        var window = new MainWindow(client, false);
+        try
+        {
+            using var tray = new FakeTray(name, client);
+            FillDevice(tray, offset: 0);
+            tray.Broadcast();
+            PumpUntil(() => Field<bool>(window, "_synced"));
+            foreach (var (what, control) in ContinuousControls(window))
+            {
+                double start = ContinuousValue(control);
+                void DragTo(double distance)
+                {
+                    control.GetType().GetProperty("Value")!.SetValue(control, start + distance);
+                    ControlInteractionTests.Invoke(Field<object>(control, "_dragThrottle"), "Queue");
+                }
+
+                ControlInteractionTests.SetField(control, "_dragging", true);
+                DragTo(1);
+                DragTo(3);
+                PumpUntil(() => tray.WaitingWrites == 1);
+                DragTo(6);
+                tray.Answer(); // The device has the first value by now, but the control is somewhere else.
+                Assert.AreEqual(start + 6, ContinuousValue(control), 0.001, what);
+                PumpUntil(() => tray.WaitingWrites == 1);
+                tray.Answer();
+                PumpUntil(() => PendingWrites(window) == 0);
+                Assert.AreEqual(start + 6, ContinuousValue(control), 0.001, what);
+
+                ControlInteractionTests.Invoke(control, "OnMouseLeftButtonUp",
+                    new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+                tray.Answer();
+                PumpUntil(() => PendingWrites(window) == 0);
+                Assert.AreEqual(0, tray.WaitingWrites, what);
+                Assert.AreEqual(start + 6, ContinuousValue(control), 0.001, what);
+
+                // The device goes away in the middle of a drag: nothing is left waiting, and the last known value returns.
+                ControlInteractionTests.SetField(control, "_dragging", true);
+                DragTo(8);
+                PumpUntil(() => tray.WaitingWrites == 1);
+                InvokePrivate(window, "OnDeviceConnectionChanged", false);
+                control.IsEnabled = false; // It only inherits this from its view while the window is being shown.
+                Assert.AreEqual(start + 6, ContinuousValue(control), 0.001, what);
+                control.IsEnabled = true;
+                tray.Answer("disconnected");
+                ShowUnrelatedChange(window, tray);
+                Assert.AreEqual(0, PendingWrites(window), what);
+                Assert.AreEqual(start + 6, ContinuousValue(control), 0.001, what);
+            }
         }
         finally
         {

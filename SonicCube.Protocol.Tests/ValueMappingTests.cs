@@ -52,6 +52,29 @@ public sealed class ValueMappingTests
         Assert.AreEqual(50.0, ValueMapping.SendToUi(0.5f), 1e-4);
     }
 
+    /// <summary>Checked against the filter coefficients that the official app calculates in ht_globalEQPainter.dart.</summary>
+    [TestMethod]
+    public void EqPointGain_IsThePeakFilterOfTheOfficialApp()
+    {
+        static double Official(double freq, double pointFreq, double gain, double q)
+        {
+            double a = Math.Pow(10, gain / 40), w0 = 2 * Math.PI * pointFreq / 44100, alpha = Math.Sin(w0) / (2 * q);
+            var z = System.Numerics.Complex.FromPolarCoordinates(1, -2 * Math.PI * freq / 44100);
+            var response = (1 + alpha * a - 2 * Math.Cos(w0) * z + (1 - alpha * a) * z * z)
+                / (1 + alpha / a - 2 * Math.Cos(w0) * z + (1 - alpha / a) * z * z);
+            return 20 * Math.Log10(response.Magnitude);
+        }
+        foreach (double point in new[] { 20.0, 100, 1000, 5000, 20000 })
+            foreach (double gain in new[] { -20.0, -3, 0, 6, 20 })
+                foreach (double q in new[] { 0.1, 0.71, 2, 10 })
+                {
+                    Assert.AreEqual(gain, ValueMapping.EqPointGain(point, point, gain, q), 1e-9);
+                    foreach (double freq in new[] { 20.0, 90, 500, 1000, 3000, 12000, 20000 })
+                        Assert.AreEqual(Official(freq, point, gain, q), ValueMapping.EqPointGain(freq, point, gain, q), 1e-4,
+                            $"{freq} Hz, point {point} Hz, {gain} dB, Q {q}");
+                }
+    }
+
     [TestMethod]
     public void EqFreq_LogScale_Anchors()
     {
